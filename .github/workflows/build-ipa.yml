@@ -17,16 +17,26 @@ concurrency:
 
 jobs:
   build:
-    name: Build unsigned IPA (iOS)
-    runs-on: macos-26
+    name: Build unsigned IPA (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - macos-15
+          - macos-26
+          - macos-26-intel
+          - xcode-27
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Show Xcode and SDK versions
+      - name: Show runner, Xcode and SDK versions
         run: |
+          uname -m
+          sw_vers
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
@@ -78,8 +88,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
 
       - name: Upload unsigned IPA
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: PhotoLab48-unsigned-ipa
+          name: PhotoLab48-unsigned-ipa-${{ matrix.runner }}
           path: ${{ runner.temp }}/ipa/PhotoLab48-unsigned.ipa
           retention-days: 7

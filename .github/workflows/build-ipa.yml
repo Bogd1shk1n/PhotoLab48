@@ -4,9 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
+    paths:
+      - 'PhotoLab48/**'
+      - 'project.yml'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-ipa-${{ github.ref }}
@@ -15,32 +18,12 @@ concurrency:
 jobs:
   build:
     name: Build unsigned IPA (iOS)
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 45
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Expand source archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -f "PhotoLab48/App/PhotoLab48App.swift" ]; then
-            echo "Source tree missing; expanding pl48-repo.zip"
-            unzip -o pl48-repo.zip -d .
-            rm -f pl48-manifest.json
-            git checkout -- .github/workflows/build-ipa.yml
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
-            if ! git diff --cached --quiet; then
-              git commit -m "Expand Photo Lab 48 source files"
-            fi
-            git push origin HEAD:main || echo "WARN: push failed; continuing with build"
-          else
-            echo "Source tree already present"
-          fi
 
       - name: Show Xcode and SDK versions
         run: |

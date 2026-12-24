@@ -1,0 +1,102 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned IPA (iOS)
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Expand source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "PhotoLab48/App/PhotoLab48App.swift" ]; then
+            echo "Source tree missing; expanding pl48-repo.zip"
+            unzip -o pl48-repo.zip -d .
+            rm -f pl48-manifest.json
+            git checkout -- .github/workflows/build-ipa.yml
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "Expand Photo Lab 48 source files"
+            fi
+            git push origin HEAD:main || echo "WARN: push failed; continuing with build"
+          else
+            echo "Source tree already present"
+          fi
+
+      - name: Show Xcode and SDK versions
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Archive unsigned app
+        shell: bash
+        run: |
+          set -o pipefail
+          ARCHIVE_PATH="$RUNNER_TEMP/PhotoLab48.xcarchive"
+          rm -rf "$ARCHIVE_PATH"
+          xcodebuild archive \
+            -project PhotoLab48.xcodeproj \
+            -scheme PhotoLab48 \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" | tee "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/PhotoLab48.xcarchive/Products/Applications/PhotoLab48.app"
+          test -d "$APP_PATH"
+
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          rm -rf "$RUNNER_TEMP/ipa/Payload/PhotoLab48.app"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
+
+          cd "$RUNNER_TEMP/ipa"
+          rm -f PhotoLab48-unsigned.ipa
+          zip -qry PhotoLab48-unsigned.ipa Payload
+
+          echo "IPA ready:"
+          ls -lh PhotoLab48-unsigned.ipa
+          echo "Bundle ID:"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist"
+          echo "Version:"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoLab48-unsigned-ipa
+          path: ${{ runner.temp }}/ipa/PhotoLab48-unsigned.ipa
+          retention-days: 7

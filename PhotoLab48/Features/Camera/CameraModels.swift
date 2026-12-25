@@ -80,13 +80,13 @@ enum ProParameter: String, CaseIterable, Identifiable {
     var defaultValue: String {
         switch self {
         case .iso:
-            return "100"
+            return "Auto"
         case .shutter:
-            return "1/125"
+            return "Auto"
         case .ev:
             return "0.0"
         case .wb:
-            return "5600K"
+            return "Auto"
         case .focus:
             return "AF"
         }

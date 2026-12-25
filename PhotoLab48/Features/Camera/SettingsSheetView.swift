@@ -129,13 +129,13 @@ struct SettingsSheetView: View {
 
                 Section("О приложении") {
                     SettingsValueRow(title: "Photo Lab 48", value: "0.1.0")
-                    SettingsValueRow(title: "Этап", value: "3 · Интерфейс")
+                    SettingsValueRow(title: "Этап", value: "4 · Камера")
                     SettingsValueRow(title: "Устройство", value: "iPhone 15 Pro Max")
                     SettingsValueRow(title: "ОС", value: "iOS 27")
                 }
 
                 Section {
-                    Text("Настройки на этом этапе — визуальный макет. Подключение к AVFoundation и сохранению выполняется на Этапах 4–8.")
+                    Text("Камера, ручные параметры и сохранение снимков уже работают. Часть дополнительных настроек (голосовой спуск, приоритет серии и др.) будет подключена на следующих этапах.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)

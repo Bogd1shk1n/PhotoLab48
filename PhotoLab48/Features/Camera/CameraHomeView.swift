@@ -1,6 +1,11 @@
 import SwiftUI
+import UIKit
 
 struct CameraHomeView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @StateObject private var camera = CameraController()
+
     @State private var isProMode = false
     @State private var selectedMode: ShootingMode = .auto
     @State private var selectedLens: LensOption = .wide
@@ -18,6 +23,7 @@ struct CameraHomeView: View {
     @State private var enabledWidgetIDs: Set<String> = ["flash", "timer", "resolution", "format"]
     @State private var proValues: [String: String] = [:]
     @State private var activeParameter: ProParameter?
+    @State private var activeMenuWidget: CameraWidget?
 
     @State private var showWidgetTray = false
     @State private var showSettings = false
@@ -31,12 +37,7 @@ struct CameraHomeView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            ViewfinderPlaceholderView(
-                showGrid: gridEnabled,
-                showHistogram: isProMode && histogramEnabled,
-                showLevel: levelEnabled
-            )
-            .ignoresSafeArea()
+            previewArea
 
             LinearGradient(
                 colors: [
@@ -58,11 +59,8 @@ struct CameraHomeView: View {
                 TopWidgetBar(
                     widgets: visibleWidgets,
                     value: valueForWidget,
-                    menuOptions: { widget in menuOptions(for: widget) },
                     onTap: handleWidgetTap,
-                    onSelect: { widget, option in
-                        selectMenuOption(option, for: widget)
-                    }
+                    onLongPress: handleWidgetLongPress
                 )
                 .padding(.top, 8)
 
@@ -82,6 +80,69 @@ struct CameraHomeView: View {
             }
             .padding(.bottom, 4)
 
+            if let countdown = camera.countdown {
+                Text("\(countdown)")
+                    .font(.system(size: 96, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(PLStyle.cameraYellow)
+                    .shadow(color: .black.opacity(0.5), radius: 14, x: 0, y: 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+            }
+
+            if camera.permissionDenied {
+                permissionOverlay
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .zIndex(5)
+            } else if camera.noCamera && !camera.isReady {
+                statusCard(title: "Камера недоступна", message: "Не удалось найти камеру на этом устройстве.") {
+                    EmptyView()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .zIndex(5)
+            }
+
+            if let widget = activeMenuWidget, let options = menuOptions(for: widget) {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture { dismissOverlays() }
+
+                    TopOptionMenu(
+                        title: widget.title,
+                        options: options,
+                        selection: valueForWidget(widget),
+                        onSelect: { option in
+                            selectMenuOption(option, for: widget)
+                            dismissOverlays()
+                        }
+                    )
+                    .padding(.top, 112)
+                }
+                .zIndex(10)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            }
+
+            if let parameter = activeParameter {
+                ZStack(alignment: .trailing) {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture { dismissOverlays() }
+
+                    ProParameterPanel(
+                        parameter: parameter,
+                        selection: proValue(parameter),
+                        onSelect: { option in
+                            selectProOption(option, for: parameter)
+                        },
+                        onClose: { dismissOverlays() }
+                    )
+                    .padding(.trailing, 8)
+                }
+                .zIndex(11)
+                .transition(.opacity.combined(with: .move(edge: .trailing)))
+            }
+
             if let toastMessage {
                 Text(toastMessage)
                     .font(.subheadline.weight(.medium))
@@ -94,20 +155,12 @@ struct CameraHomeView: View {
                     .padding(.top, 132)
                     .transition(.opacity.combined(with: .move(edge: .top)))
                     .allowsHitTesting(false)
+                    .zIndex(20)
             }
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showWidgetTray) {
             WidgetTrayView(enabledWidgetIDs: $enabledWidgetIDs)
-        }
-        .sheet(item: $activeParameter) { parameter in
-            ParameterSheetView(
-                parameter: parameter,
-                selection: Binding(
-                    get: { proValues[parameter.rawValue] ?? parameter.defaultValue },
-                    set: { proValues[parameter.rawValue] = $0 }
-                )
-            )
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheetView(
@@ -119,7 +172,29 @@ struct CameraHomeView: View {
             )
         }
         .sheet(isPresented: $showGallery) {
-            GalleryPlaceholderView()
+            GalleryView()
+        }
+        .onAppear {
+            camera.start()
+            camera.setResolution(resolution)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                camera.start()
+            case .background:
+                camera.pause()
+            default:
+                break
+            }
+        }
+        .onChange(of: camera.notice) { _, message in
+            guard let message = message else { return }
+            showToast(message)
+            camera.notice = nil
+        }
+        .onChange(of: camera.isFrontCamera) { _, _ in
+            selectedLens = .wide
         }
         .task(id: toastMessage) {
             guard toastMessage != nil else { return }
@@ -128,6 +203,36 @@ struct CameraHomeView: View {
             withAnimation(.easeOut(duration: 0.2)) {
                 toastMessage = nil
             }
+        }
+    }
+
+    @ViewBuilder
+    private var previewArea: some View {
+        if camera.isReady {
+            CameraPreviewView(session: camera.session, onTap: { point in
+                camera.focus(at: point)
+            })
+            .ignoresSafeArea()
+
+            if gridEnabled {
+                GridOverlay()
+                    .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+
+            if levelEnabled {
+                LevelIndicator()
+                    .offset(y: -16)
+                    .allowsHitTesting(false)
+            }
+        } else {
+            ViewfinderPlaceholderView(
+                showGrid: gridEnabled,
+                showHistogram: isProMode && histogramEnabled,
+                showLevel: levelEnabled
+            )
+            .ignoresSafeArea()
         }
     }
 
@@ -163,7 +268,7 @@ struct CameraHomeView: View {
                 }
                 Divider()
                 Button {
-                    showToast("Переключение камеры — Этап 4")
+                    camera.toggleCamera()
                 } label: {
                     Label("Переключить камеру", systemImage: "arrow.triangle.2.circlepath.camera")
                 }
@@ -181,19 +286,27 @@ struct CameraHomeView: View {
     private var bottomControls: some View {
         VStack(spacing: 12) {
             if isProMode {
-                ProQuickBar(values: proValues, onTap: { parameter in
-                    activeParameter = parameter
-                })
+                ProQuickBar(
+                    values: proValues,
+                    onTap: { parameter in
+                        cyclePro(parameter)
+                    },
+                    onLongPress: { parameter in
+                        presentParameter(parameter)
+                    }
+                )
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             ZoomSelector(
                 selection: selectedLens,
                 isLocked: isLensLocked,
+                lenses: availableLenses,
                 onSelect: { lens in
                     withAnimation(.snappy(duration: 0.2)) {
                         selectedLens = lens
                     }
+                    camera.selectLens(lens)
                 },
                 onToggleLock: {
                     withAnimation(.snappy(duration: 0.2)) {
@@ -204,9 +317,14 @@ struct CameraHomeView: View {
             )
 
             ShutterBar(
+                thumbnail: camera.lastCapturedImage,
                 onGallery: { showGallery = true },
-                onShutter: { showToast("Съёмка кадра — Этап 4") },
-                onSwitch: { showToast("Переключение камеры — Этап 4") }
+                onShutter: {
+                    capturePhoto()
+                },
+                onSwitch: {
+                    camera.toggleCamera()
+                }
             )
 
             ModeStrip(selection: selectedMode, onSelect: { mode in
@@ -234,6 +352,58 @@ struct CameraHomeView: View {
             .allowsHitTesting(false)
         }
         .animation(.snappy(duration: 0.28), value: isProMode)
+    }
+
+    private var permissionOverlay: some View {
+        statusCard(title: "Нет доступа к камере", message: "Разрешите Photo Lab 48 использовать камеру в Настройках.") {
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    openURL(url)
+                }
+            } label: {
+                Text("Открыть Настройки")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 18)
+                    .frame(height: 40)
+                    .background(PLStyle.cameraYellow, in: Capsule())
+            }
+            .buttonStyle(PLPressButtonStyle())
+        }
+    }
+
+    private func statusCard<Content: View>(
+        title: String,
+        message: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "camera.fill")
+                .font(.system(size: 30, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
+
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.72))
+                .multilineTextAlignment(.center)
+
+            content()
+        }
+        .padding(22)
+        .frame(maxWidth: 300)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+        )
+    }
+
+    private var availableLenses: [LensOption] {
+        camera.isFrontCamera ? [.wide] : LensOption.allCases
     }
 
     private var visibleWidgets: [CameraWidget] {
@@ -298,6 +468,23 @@ struct CameraHomeView: View {
         }
     }
 
+    private func parameter(for widget: CameraWidget) -> ProParameter? {
+        switch widget.id {
+        case "iso":
+            return .iso
+        case "shutter":
+            return .shutter
+        case "ev":
+            return .ev
+        case "wb":
+            return .wb
+        case "focus":
+            return .focus
+        default:
+            return nil
+        }
+    }
+
     private func selectMenuOption(_ option: String, for widget: CameraWidget) {
         switch widget.id {
         case "flash":
@@ -306,6 +493,7 @@ struct CameraHomeView: View {
             timerMode = option
         case "resolution":
             resolution = option
+            camera.setResolution(option)
         case "format":
             format = option
         case "grid":
@@ -319,21 +507,91 @@ struct CameraHomeView: View {
         }
     }
 
+    private func cycleMenuOption(for widget: CameraWidget) {
+        guard let options = menuOptions(for: widget), !options.isEmpty else { return }
+        let current = valueForWidget(widget)
+        let index = options.firstIndex(of: current) ?? -1
+        let next = options[(index + 1) % options.count]
+        selectMenuOption(next, for: widget)
+        haptic()
+    }
+
+    private func cyclePro(_ parameter: ProParameter) {
+        let options = parameter.options
+        guard !options.isEmpty else { return }
+        let current = proValue(parameter)
+        let index = options.firstIndex(of: current) ?? -1
+        let next = options[(index + 1) % options.count]
+        selectProOption(next, for: parameter)
+    }
+
+    private func selectProOption(_ option: String, for parameter: ProParameter) {
+        let previous = proValue(parameter)
+        proValues[parameter.rawValue] = option
+        camera.apply(parameter: parameter, option: option)
+        if previous != option {
+            haptic()
+        }
+    }
+
+    private func presentParameter(_ parameter: ProParameter) {
+        withAnimation(.snappy(duration: 0.25)) {
+            activeMenuWidget = nil
+            activeParameter = parameter
+        }
+    }
+
     private func handleWidgetTap(_ widget: CameraWidget) {
+        if let parameter = parameter(for: widget) {
+            cyclePro(parameter)
+            return
+        }
+        if let options = menuOptions(for: widget), !options.isEmpty {
+            cycleMenuOption(for: widget)
+            return
+        }
         switch widget.id {
-        case "iso":
-            activeParameter = .iso
-        case "shutter":
-            activeParameter = .shutter
-        case "ev":
-            activeParameter = .ev
-        case "wb":
-            activeParameter = .wb
-        case "focus":
-            activeParameter = .focus
+        case "lut":
+            showToast("LUT пока недоступен")
         default:
             showWidgetTray = true
         }
+    }
+
+    private func handleWidgetLongPress(_ widget: CameraWidget) {
+        if let parameter = parameter(for: widget) {
+            presentParameter(parameter)
+            return
+        }
+        if menuOptions(for: widget) != nil {
+            withAnimation(.snappy(duration: 0.25)) {
+                activeParameter = nil
+                activeMenuWidget = widget
+            }
+            return
+        }
+        switch widget.id {
+        case "lut":
+            showToast("LUT пока недоступен")
+        default:
+            showWidgetTray = true
+        }
+    }
+
+    private func dismissOverlays() {
+        withAnimation(.easeOut(duration: 0.15)) {
+            activeMenuWidget = nil
+            activeParameter = nil
+        }
+    }
+
+    private func capturePhoto() {
+        guard camera.countdown == nil else { return }
+        camera.capture(flash: flashMode, timer: timerMode, format: format, resolution: resolution)
+    }
+
+    private func haptic() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private func showToast(_ message: String) {

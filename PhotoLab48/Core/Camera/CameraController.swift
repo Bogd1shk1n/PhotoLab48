@@ -499,8 +499,7 @@ final class CameraController: NSObject, ObservableObject {
             default:
                 flashMode = .auto
             }
-            let supportedFlash = photoOutput.supportedFlashModes.map { $0.intValue }
-            if let device = self.currentDevice, device.hasFlash, supportedFlash.contains(flashMode.rawValue) {
+            if let device = self.currentDevice, device.hasFlash, photoOutput.supportedFlashModes.contains(flashMode) {
                 settings.flashMode = flashMode
             }
 
@@ -519,7 +518,7 @@ final class CameraController: NSObject, ObservableObject {
         }
 
         if format == "ProRAW" || format == "RAW+HEIC" {
-            if photoOutput.isAppleProRAWSupported, let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first?.uint32Value {
+            if photoOutput.isAppleProRAWSupported, let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first {
                 if format == "RAW+HEIC", codecTypes.contains(.hevc) {
                     return AVCapturePhotoSettings(
                         rawPixelFormatType: rawType,

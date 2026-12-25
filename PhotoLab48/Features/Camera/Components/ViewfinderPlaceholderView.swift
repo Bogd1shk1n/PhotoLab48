@@ -49,7 +49,7 @@ struct ViewfinderPlaceholderView: View {
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.white.opacity(0.5))
 
-                Text("подключается на Этапе 4")
+                Text("запуск предпросмотра…")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.32))
             }

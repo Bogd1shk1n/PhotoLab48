@@ -3,38 +3,25 @@ import SwiftUI
 struct TopWidgetBar: View {
     let widgets: [CameraWidget]
     let value: (CameraWidget) -> String
-    let menuOptions: (CameraWidget) -> [String]?
     let onTap: (CameraWidget) -> Void
-    let onSelect: (CameraWidget, String) -> Void
+    let onLongPress: (CameraWidget) -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(widgets) { widget in
-                    if let options = menuOptions(widget) {
-                        Menu {
-                            ForEach(options, id: \.self) { option in
-                                Button {
-                                    onSelect(widget, option)
-                                } label: {
-                                    if option == value(widget) {
-                                        Label(option, systemImage: "checkmark")
-                                    } else {
-                                        Text(option)
-                                    }
-                                }
-                            }
-                        } label: {
-                            controlLabel(for: widget)
-                        }
-                    } else {
-                        Button {
+                    controlLabel(for: widget)
+                        .contentShape(Capsule())
+                        .onTapGesture {
                             onTap(widget)
-                        } label: {
-                            controlLabel(for: widget)
                         }
-                        .buttonStyle(PLPressButtonStyle())
-                    }
+                        .onLongPressGesture(minimumDuration: 0.35) {
+                            onLongPress(widget)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(widget.title): \(value(widget))")
+                        .accessibilityHint("Краткое нажатие — изменить значение, долгое — открыть список")
+                        .accessibilityAddTraits(.isButton)
                 }
             }
             .padding(.horizontal, 16)
@@ -46,6 +33,7 @@ struct TopWidgetBar: View {
         HStack(spacing: 5) {
             Image(systemName: widget.icon)
                 .font(.system(size: 13, weight: .semibold))
+
             Text(value(widget))
                 .font(.system(size: 12, weight: .semibold))
                 .monospacedDigit()
@@ -55,7 +43,6 @@ struct TopWidgetBar: View {
         .padding(.horizontal, 11)
         .frame(height: 34)
         .background(PLStyle.controlBackground, in: Capsule())
-        .contentShape(Capsule())
     }
 }
 
@@ -65,9 +52,8 @@ struct TopWidgetBar: View {
         TopWidgetBar(
             widgets: Array(CameraWidget.all.prefix(4)),
             value: { _ in "Авто" },
-            menuOptions: { _ in ["Авто", "Вкл", "Выкл"] },
             onTap: { _ in },
-            onSelect: { _, _ in }
+            onLongPress: { _ in }
         )
     }
 }

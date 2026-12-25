@@ -1,6 +1,8 @@
 import SwiftUI
+import UIKit
 
 struct ShutterBar: View {
+    let thumbnail: UIImage?
     let onGallery: () -> Void
     let onShutter: () -> Void
     let onSwitch: () -> Void
@@ -50,25 +52,34 @@ struct ShutterBar: View {
     }
 
     private var galleryThumbnail: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(Color.white.opacity(0.14))
-            .frame(width: 46, height: 46)
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
-            }
-            .overlay {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.white.opacity(0.14))
+
+            if let thumbnail {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .scaledToFill()
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
                 Image(systemName: "photo")
                     .font(.system(size: 16, weight: .regular))
                     .foregroundStyle(.white.opacity(0.9))
             }
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .frame(width: 46, height: 46)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
 #Preview {
     ZStack {
         Color.black.ignoresSafeArea()
-        ShutterBar(onGallery: {}, onShutter: {}, onSwitch: {})
+        ShutterBar(thumbnail: nil, onGallery: {}, onShutter: {}, onSwitch: {})
     }
 }

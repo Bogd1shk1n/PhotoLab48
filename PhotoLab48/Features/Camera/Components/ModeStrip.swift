@@ -5,44 +5,42 @@ struct ModeStrip: View {
     let onSelect: (ShootingMode) -> Void
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(ShootingMode.allCases) { mode in
-                    Button {
-                        onSelect(mode)
-                    } label: {
-                        Text(mode.displayName)
-                            .font(PLFont.label(12))
-                            .tracking(0.6)
-                            .foregroundStyle(mode == selection ? PLColor.accent : Color.white.opacity(0.62))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background {
-                                if mode == selection {
-                                    Capsule()
-                                        .fill(PLColor.accentSoft)
-                                        .overlay {
-                                            Capsule()
-                                                .stroke(PLColor.accent.opacity(0.35), lineWidth: 0.7)
-                                        }
-                                }
-                            }
-                            .contentShape(Capsule())
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 26) {
+                    ForEach(ShootingMode.allCases) { mode in
+                        Button {
+                            onSelect(mode)
+                        } label: {
+                            Text(mode.displayName)
+                                .font(.system(size: 13, weight: .semibold))
+                                .tracking(0.3)
+                                .foregroundStyle(mode == selection ? PLStyle.cameraYellow : Color.white.opacity(0.72))
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(mode.id)
+                        .accessibilityLabel(mode.displayName)
                     }
-                    .buttonStyle(PLPressButtonStyle())
-                    .accessibilityLabel(mode.displayName)
+                }
+                .padding(.horizontal, 32)
+            }
+            .onAppear {
+                proxy.scrollTo(selection.id, anchor: .center)
+            }
+            .onChange(of: selection) { _, newValue in
+                withAnimation(.snappy(duration: 0.25)) {
+                    proxy.scrollTo(newValue.id, anchor: .center)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 2)
         }
     }
 }
 
 #Preview {
     ZStack {
-        PLColor.background.ignoresSafeArea()
+        Color.black.ignoresSafeArea()
         ModeStrip(selection: .auto, onSelect: { _ in })
     }
-    .preferredColorScheme(.dark)
 }

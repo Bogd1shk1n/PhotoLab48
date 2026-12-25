@@ -6,40 +6,50 @@ struct ProQuickBar: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: 0) {
                 ForEach(ProParameter.allCases) { parameter in
                     Button {
                         onTap(parameter)
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(spacing: 1) {
                             Text(parameter.shortTitle)
-                                .font(PLFont.label(8))
-                                .tracking(0.9)
-                                .foregroundStyle(PLColor.textSecondary)
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.55))
 
-                            Text(values[parameter.rawValue] ?? parameter.defaultValue)
-                                .font(PLFont.mono(13, weight: .semibold))
-                                .foregroundStyle(PLColor.textPrimary)
+                            Text(value(for: parameter))
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(isModified(parameter) ? PLStyle.cameraYellow : Color.white)
                                 .lineLimit(1)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .plGlass(cornerRadius: 14)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(PLPressButtonStyle())
-                    .accessibilityLabel("\(parameter.title): \(values[parameter.rawValue] ?? parameter.defaultValue)")
+                    .accessibilityLabel("\(parameter.title): \(value(for: parameter))")
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 4)
             .padding(.vertical, 2)
+            .background(PLStyle.controlBackground, in: Capsule())
+            .padding(.horizontal, 16)
         }
+    }
+
+    private func value(for parameter: ProParameter) -> String {
+        values[parameter.rawValue] ?? parameter.defaultValue
+    }
+
+    private func isModified(_ parameter: ProParameter) -> Bool {
+        guard let current = values[parameter.rawValue] else { return false }
+        return current != parameter.defaultValue
     }
 }
 
 #Preview {
     ZStack {
-        PLColor.background.ignoresSafeArea()
+        Color.black.ignoresSafeArea()
         ProQuickBar(values: [:], onTap: { _ in })
     }
-    .preferredColorScheme(.dark)
 }

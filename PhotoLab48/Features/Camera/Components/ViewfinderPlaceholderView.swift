@@ -9,55 +9,51 @@ struct ViewfinderPlaceholderView: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    Color(red: 0.125, green: 0.140, blue: 0.170),
-                    Color(red: 0.060, green: 0.066, blue: 0.078),
-                    PLColor.background
+                    Color(red: 0.13, green: 0.14, blue: 0.16),
+                    Color(red: 0.07, green: 0.075, blue: 0.085),
+                    Color(red: 0.025, green: 0.025, blue: 0.028)
                 ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                startPoint: .top,
+                endPoint: .bottom
             )
 
-            RadialGradient(
-                colors: [
-                    Color.white.opacity(0.08),
-                    Color.clear
-                ],
-                center: UnitPoint(x: 0.72, y: 0.26),
-                startRadius: 0,
-                endRadius: 460
-            )
+            Circle()
+                .fill(Color.white.opacity(0.07))
+                .frame(width: 380, height: 380)
+                .blur(radius: 90)
+                .offset(x: 100, y: -150)
+
+            Circle()
+                .fill(Color(red: 0.34, green: 0.26, blue: 0.14).opacity(0.18))
+                .frame(width: 340, height: 340)
+                .blur(radius: 80)
+                .offset(x: -110, y: 170)
 
             if showGrid {
                 GridOverlay()
-                    .stroke(Color.white.opacity(0.16), lineWidth: 0.6)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
                     .ignoresSafeArea()
             }
 
             if showLevel {
                 LevelIndicator()
-                    .frame(width: 120, height: 20)
-                    .offset(y: -10)
+                    .offset(y: -16)
             }
 
-            FocusReticle()
-                .frame(width: 76, height: 76)
-                .offset(y: -92)
-
-            VStack(spacing: 10) {
+            VStack(spacing: 5) {
                 Image(systemName: "camera.aperture")
-                    .font(.system(size: 42, weight: .ultraLight))
-                    .foregroundStyle(Color.white.opacity(0.22))
+                    .font(.system(size: 30, weight: .ultraLight))
+                    .foregroundStyle(.white.opacity(0.22))
 
-                Text("ПРЕДПРОСМОТР КАМЕРЫ")
-                    .font(PLFont.label(10))
-                    .tracking(2.0)
-                    .foregroundStyle(Color.white.opacity(0.36))
+                Text("Предпросмотр камеры")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.5))
 
                 Text("подключается на Этапе 4")
-                    .font(PLFont.caption(11))
-                    .foregroundStyle(Color.white.opacity(0.24))
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.32))
             }
-            .offset(y: 78)
+            .offset(y: 80)
         }
         .clipped()
     }
@@ -85,57 +81,19 @@ struct GridOverlay: Shape {
 
 struct LevelIndicator: View {
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Capsule()
-                .fill(Color.white.opacity(0.55))
-                .frame(width: 42, height: 1.5)
+                .fill(Color.white.opacity(0.5))
+                .frame(width: 58, height: 1)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.7))
+                .frame(width: 1, height: 6)
 
             Capsule()
-                .fill(PLColor.accent)
-                .frame(width: 14, height: 2.5)
-
-            Capsule()
-                .fill(Color.white.opacity(0.55))
-                .frame(width: 42, height: 1.5)
+                .fill(Color.white.opacity(0.5))
+                .frame(width: 58, height: 1)
         }
-    }
-}
-
-struct FocusReticle: View {
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
-
-            FocusCorners()
-                .stroke(PLColor.accent.opacity(0.95), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-        }
-    }
-}
-
-struct FocusCorners: Shape {
-    func path(in rect: CGRect) -> Path {
-        let insetRect = rect.insetBy(dx: 2, dy: 2)
-        let length: CGFloat = 15
-        var path = Path()
-
-        path.move(to: CGPoint(x: insetRect.minX, y: insetRect.minY + length))
-        path.addLine(to: CGPoint(x: insetRect.minX, y: insetRect.minY))
-        path.addLine(to: CGPoint(x: insetRect.minX + length, y: insetRect.minY))
-
-        path.move(to: CGPoint(x: insetRect.maxX - length, y: insetRect.minY))
-        path.addLine(to: CGPoint(x: insetRect.maxX, y: insetRect.minY))
-        path.addLine(to: CGPoint(x: insetRect.maxX, y: insetRect.minY + length))
-
-        path.move(to: CGPoint(x: insetRect.maxX, y: insetRect.maxY - length))
-        path.addLine(to: CGPoint(x: insetRect.maxX, y: insetRect.maxY))
-        path.addLine(to: CGPoint(x: insetRect.maxX - length, y: insetRect.maxY))
-
-        path.move(to: CGPoint(x: insetRect.minX + length, y: insetRect.maxY))
-        path.addLine(to: CGPoint(x: insetRect.minX, y: insetRect.maxY))
-        path.addLine(to: CGPoint(x: insetRect.minX, y: insetRect.maxY - length))
-
-        return path
     }
 }
 
@@ -147,48 +105,25 @@ struct HistogramCard: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("HISTOGRAM")
-                    .font(PLFont.label(8))
-                    .tracking(1.1)
-                    .foregroundStyle(Color.white.opacity(0.62))
-
-                Spacer(minLength: 4)
-
-                Text("RGB")
-                    .font(PLFont.mono(8))
-                    .foregroundStyle(PLColor.accent)
+        HStack(alignment: .bottom, spacing: 1.5) {
+            ForEach(bars.indices, id: \.self) { index in
+                Capsule()
+                    .fill(Color.white.opacity(0.6))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: max(2, 26 * bars[index]))
             }
-
-            HStack(alignment: .bottom, spacing: 1.4) {
-                ForEach(bars.indices, id: \.self) { index in
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    PLColor.accent.opacity(0.95),
-                                    Color.white.opacity(0.28)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(maxWidth: .infinity)
-                        .frame(height: max(3, 32 * bars[index]))
-                }
-            }
-            .frame(height: 32, alignment: .bottom)
         }
-        .padding(10)
-        .plGlass(cornerRadius: 14, tint: Color.black.opacity(0.34))
+        .frame(width: 112, height: 26, alignment: .bottom)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(PLStyle.controlBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityHidden(true)
     }
 }
 
 #Preview {
     ZStack {
-        PLColor.background.ignoresSafeArea()
-        ViewfinderPlaceholderView(showGrid: true, showHistogram: true, showLevel: true)
+        Color.black.ignoresSafeArea()
+        ViewfinderPlaceholderView(showGrid: true, showHistogram: false, showLevel: true)
     }
-    .preferredColorScheme(.dark)
 }

@@ -1,0 +1,93 @@
+import SwiftUI
+import AVFoundation
+import UIKit
+import QuartzCore
+
+struct CameraPreviewView: UIViewRepresentable {
+    let session: AVCaptureSession
+    var onTap: (CGPoint) -> Void
+
+    func makeUIView(context: Context) -> PreviewView {
+        let view = PreviewView()
+        view.previewLayer.session = session
+        view.previewLayer.videoGravity = .resizeAspectFill
+        view.onTap = onTap
+        view.updateRotation()
+        return view
+    }
+
+    func updateUIView(_ uiView: PreviewView, context: Context) {
+        if uiView.previewLayer.session !== session {
+            uiView.previewLayer.session = session
+        }
+        uiView.onTap = onTap
+        uiView.updateRotation()
+    }
+
+    final class PreviewView: UIView {
+        override class var layerClass: AnyClass {
+            AVCaptureVideoPreviewLayer.self
+        }
+
+        var previewLayer: AVCaptureVideoPreviewLayer {
+            layer as! AVCaptureVideoPreviewLayer
+        }
+
+        var onTap: ((CGPoint) -> Void)?
+        private let reticleLayer = CAShapeLayer()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            setup()
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            setup()
+        }
+
+        private func setup() {
+            backgroundColor = .black
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+            addGestureRecognizer(tap)
+
+            reticleLayer.strokeColor = UIColor(red: 1.0, green: 0.839, blue: 0.0, alpha: 1.0).cgColor
+            reticleLayer.fillColor = UIColor.clear.cgColor
+            reticleLayer.lineWidth = 1.5
+            reticleLayer.opacity = 0
+            layer.addSublayer(reticleLayer)
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            updateRotation()
+        }
+
+        func updateRotation() {
+            guard let connection = previewLayer.connection else { return }
+            if connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            }
+        }
+
+        @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+            let point = recognizer.location(in: self)
+            let devicePoint = previewLayer.captureDevicePointConverted(fromLayerPoint: point)
+            onTap?(devicePoint)
+
+            let size: CGFloat = 64
+            let rect = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
+            reticleLayer.path = UIBezierPath(roundedRect: rect, cornerRadius: 6).cgPath
+            reticleLayer.removeAllAnimations()
+            reticleLayer.opacity = 1
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.duration = 0.9
+            fade.isRemovedOnCompletion = true
+            reticleLayer.add(fade, forKey: "fade")
+            reticleLayer.opacity = 0
+        }
+    }
+}

@@ -6,50 +6,42 @@ struct ParameterSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ZStack {
-            PLColor.background.ignoresSafeArea()
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(parameter.options, id: \.self) { option in
+                        Button {
+                            selection = option
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(option)
+                                    .font(.body.monospacedDigit())
+                                    .foregroundStyle(.primary)
 
-            VStack(spacing: 0) {
-                PLSheetHeader(parameter.title, subtitle: "Текущее значение: \(selection)", onClose: { dismiss() })
+                                Spacer(minLength: 8)
 
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(parameter.options, id: \.self) { option in
-                            Button {
-                                selection = option
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Text(option)
-                                        .font(PLFont.mono(15, weight: option == selection ? .semibold : .regular))
-                                        .foregroundStyle(PLColor.textPrimary)
-
-                                    Spacer(minLength: 8)
-
-                                    if option == selection {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(PLColor.accent)
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 13)
-                                .background {
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(option == selection ? PLColor.accentSoft : Color.white.opacity(0.04))
-                                }
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(
-                                            option == selection ? PLColor.accent.opacity(0.45) : PLColor.stroke,
-                                            lineWidth: 0.8
-                                        )
+                                if option == selection {
+                                    Image(systemName: "checkmark")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(PLStyle.cameraYellow)
                                 }
                             }
-                            .buttonStyle(PLPressButtonStyle())
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 28)
+                } header: {
+                    Text("Значение")
+                } footer: {
+                    Text("Текущее значение: \(selection)")
+                }
+            }
+            .navigationTitle(parameter.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Готово") { dismiss() }
+                        .fontWeight(.semibold)
                 }
             }
         }

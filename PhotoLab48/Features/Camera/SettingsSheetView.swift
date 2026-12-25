@@ -21,148 +21,134 @@ struct SettingsSheetView: View {
     @State private var fastBurst = false
 
     var body: some View {
-        ZStack {
-            PLColor.background.ignoresSafeArea()
+        NavigationStack {
+            List {
+                Section("Съёмка") {
+                    SettingsValueRow(title: "Разрешение", value: resolution)
+                    SettingsValueRow(title: "Формат", value: format)
+                    SettingsToggleRow(
+                        icon: "camera.filters",
+                        title: "ProRAW для основной камеры",
+                        subtitle: "12 или 48 Мп DNG на 1×",
+                        isOn: $proRAW
+                    )
+                    SettingsToggleRow(
+                        icon: "internaldrive",
+                        title: "Сохранять оригиналы",
+                        subtitle: "RAW и ProRAW не изменяются",
+                        isOn: $saveOriginals
+                    )
+                }
 
-            VStack(spacing: 0) {
-                PLSheetHeader("Настройки", subtitle: "Photo Lab 48 · 0.1.0 · Этап 3", onClose: { dismiss() })
+                Section("Объективы") {
+                    SettingsLensRow(
+                        title: "Основная 1×",
+                        subtitle: "24 мм · ƒ/1.78",
+                        value: "до 48 Мп"
+                    )
+                    SettingsLensRow(
+                        title: "Сверхширокоугольная 0.5×",
+                        subtitle: "13 мм · ƒ/2.2 · макро",
+                        value: "12 Мп"
+                    )
+                    SettingsLensRow(
+                        title: "Телефото 5×",
+                        subtitle: "120 мм · ƒ/2.8",
+                        value: "12 Мп"
+                    )
+                    SettingsToggleRow(
+                        icon: "arrow.triangle.2.circlepath.camera",
+                        title: "Автовыбор объектива",
+                        subtitle: "Виртуальная тройная камера в Auto",
+                        isOn: $autoLensSelection
+                    )
+                }
 
-                ScrollView {
-                    VStack(spacing: 18) {
-                        PLSectionCard("Съёмка") {
-                            SettingsValueRow(title: "Разрешение", value: resolution)
-                            SettingsDivider()
-                            SettingsValueRow(title: "Формат", value: format)
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                icon: "camera.filters",
-                                title: "ProRAW для основной камеры",
-                                subtitle: "12 или 48 Мп DNG на 1×",
-                                isOn: $proRAW
-                            )
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                icon: "internaldrive",
-                                title: "Сохранять оригиналы",
-                                subtitle: "RAW и ProRAW не изменяются",
-                                isOn: $saveOriginals
-                            )
-                        }
+                Section("Инструменты") {
+                    SettingsToggleRow(
+                        icon: "square.grid.3x3",
+                        title: "Сетка",
+                        subtitle: "Правило третей",
+                        isOn: $gridEnabled
+                    )
+                    SettingsToggleRow(
+                        icon: "chart.bar.fill",
+                        title: "Гистограмма",
+                        subtitle: "Отображается в Pro-режиме",
+                        isOn: $histogramEnabled
+                    )
+                    SettingsToggleRow(
+                        icon: "line.3.horizontal",
+                        title: "Уровень горизонта",
+                        subtitle: "RotationCoordinator",
+                        isOn: $levelEnabled
+                    )
+                }
 
-                        PLSectionCard("Объективы") {
-                            SettingsLensRow(
-                                title: "Основная 1×",
-                                subtitle: "24 мм · ƒ/1.78",
-                                value: "до 48 Мп"
-                            )
-                            SettingsDivider()
-                            SettingsLensRow(
-                                title: "Сверхширокоугольная 0.5×",
-                                subtitle: "13 мм · ƒ/2.2 · макро",
-                                value: "12 Мп"
-                            )
-                            SettingsDivider()
-                            SettingsLensRow(
-                                title: "Телефото 5×",
-                                subtitle: "120 мм · ƒ/2.8",
-                                value: "12 Мп"
-                            )
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                icon: "arrow.triangle.2.circlepath.camera",
-                                title: "Автовыбор объектива",
-                                subtitle: "Виртуальная тройная камера в Auto",
-                                isOn: $autoLensSelection
-                            )
-                        }
+                Section("Управление") {
+                    SettingsToggleRow(
+                        icon: "iphone",
+                        title: "Кнопки громкости — спуск",
+                        subtitle: "Основное действие",
+                        isOn: $volumeShutter
+                    )
+                    SettingsToggleRow(
+                        icon: "iphone.gen3",
+                        title: "Громкость вверх — доп. действие",
+                        subtitle: "Вторичное действие в Pro-режиме",
+                        isOn: $volumeUpSecondary
+                    )
+                    SettingsToggleRow(
+                        icon: "mic.fill",
+                        title: "Голосовой спуск",
+                        subtitle: "On-device распознавание",
+                        isOn: $voiceShutter
+                    )
+                    SettingsToggleRow(
+                        icon: "iphone.radiowaves.left.and.right",
+                        title: "Тактильный отклик",
+                        subtitle: "Haptic feedback при выборе",
+                        isOn: $hapticFeedback
+                    )
+                }
 
-                        PLSectionCard("Инструменты") {
-                            SettingsToggleRow(
-                                icon: "square.grid.3x3",
-                                title: "Сетка",
-                                subtitle: "Правило третей",
-                                isOn: $gridEnabled
-                            )
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                icon: "chart.bar.fill",
-                                title: "Гистограмма",
-                                subtitle: "Отображается в Pro-режиме",
-                                isOn: $histogramEnabled
-                            )
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                icon: "line.3.horizontal",
-                                title: "Уровень горизонта",
-                                subtitle: "RotationCoordinator",
-                                isOn: $levelEnabled
-                            )
-                        }
+                Section("Файлы и серия") {
+                    SettingsToggleRow(
+                        icon: "location",
+                        title: "Геометка в EXIF",
+                        subtitle: "Только при наличии доступа",
+                        isOn: $embedLocation
+                    )
+                    SettingsToggleRow(
+                        icon: "square.stack.3d.up",
+                        title: "Приоритет серии",
+                        subtitle: "Более быстрая обработка burst",
+                        isOn: $fastBurst
+                    )
+                }
 
-                        PLSectionCard("Управление") {
-                            SettingsToggleRow(
-                                icon: "iphone",
-                                title: "Кнопки громкости — спуск",
-                                subtitle: "Основное действие",
-                                isOn: $volumeShutter
-                            )
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                icon: "iphone.gen3",
-                                title: "Громкость вверх — доп. действие",
-                                subtitle: "Вторичное действие в Pro-режиме",
-                                isOn: $volumeUpSecondary
-                            )
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                icon: "mic.fill",
-                                title: "Голосовой спуск",
-                                subtitle: "On-device распознавание",
-                                isOn: $voiceShutter
-                            )
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                icon: "iphone.radiowaves.left.and.right",
-                                title: "Тактильный отклик",
-                                subtitle: "Haptic feedback при выборе",
-                                isOn: $hapticFeedback
-                            )
-                        }
+                Section("О приложении") {
+                    SettingsValueRow(title: "Photo Lab 48", value: "0.1.0")
+                    SettingsValueRow(title: "Этап", value: "3 · Интерфейс")
+                    SettingsValueRow(title: "Устройство", value: "iPhone 15 Pro Max")
+                    SettingsValueRow(title: "ОС", value: "iOS 27")
+                }
 
-                        PLSectionCard("Файлы и серия") {
-                            SettingsToggleRow(
-                                icon: "location",
-                                title: "Геометка в EXIF",
-                                subtitle: "Только при наличии доступа",
-                                isOn: $embedLocation
-                            )
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                icon: "square.stack.3d.up",
-                                title: "Приоритет серии",
-                                subtitle: "Более быстрая обработка burst",
-                                isOn: $fastBurst
-                            )
-                        }
-
-                        PLSectionCard("О приложении") {
-                            SettingsValueRow(title: "Photo Lab 48", value: "0.1.0")
-                            SettingsDivider()
-                            SettingsValueRow(title: "Этап", value: "3 · Интерфейс")
-                            SettingsDivider()
-                            SettingsValueRow(title: "Устройство", value: "iPhone 15 Pro Max")
-                            SettingsDivider()
-                            SettingsValueRow(title: "ОС", value: "iOS 27")
-                        }
-
-                        Text("Настройки на этом этапе — визуальный макет. Подключение к AVFoundation и сохранению выполняется на Этапах 4–8.")
-                            .font(PLFont.caption(11))
-                            .foregroundStyle(PLColor.textTertiary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 12)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 30)
+                Section {
+                    Text("Настройки на этом этапе — визуальный макет. Подключение к AVFoundation и сохранению выполняется на Этапах 4–8.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .multilineTextAlignment(.center)
+                        .listRowBackground(Color.clear)
+                }
+            }
+            .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Готово") { dismiss() }
+                        .fontWeight(.semibold)
                 }
             }
         }
@@ -177,18 +163,13 @@ private struct SettingsValueRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(title)
-                .font(PLFont.body(15))
-                .foregroundStyle(PLColor.textPrimary)
 
             Spacer(minLength: 8)
 
             Text(value)
-                .font(PLFont.mono(13, weight: .medium))
-                .foregroundStyle(PLColor.textSecondary)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
     }
 }
 
@@ -201,22 +182,18 @@ private struct SettingsLensRow: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(PLFont.body(15))
-                    .foregroundStyle(PLColor.textPrimary)
 
                 Text(subtitle)
-                    .font(PLFont.caption(11))
-                    .foregroundStyle(PLColor.textTertiary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             Spacer(minLength: 8)
 
             Text(value)
-                .font(PLFont.mono(13, weight: .semibold))
-                .foregroundStyle(PLColor.accent)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 }
 
@@ -229,23 +206,22 @@ private struct SettingsToggleRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(PLColor.accent)
-                .frame(width: 32, height: 32)
-                .background {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(PLColor.surfaceRaised)
-                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 28, height: 28)
+                .background(
+                    Color.primary.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(PLFont.body(15))
-                    .foregroundStyle(PLColor.textPrimary)
 
                 if let subtitle {
                     Text(subtitle)
-                        .font(PLFont.caption(11))
-                        .foregroundStyle(PLColor.textTertiary)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -253,19 +229,7 @@ private struct SettingsToggleRow: View {
 
             Toggle("", isOn: isOn)
                 .labelsHidden()
-                .tint(PLColor.accent)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-}
-
-private struct SettingsDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(PLColor.stroke)
-            .frame(height: 0.6)
-            .padding(.leading, 16)
     }
 }
 

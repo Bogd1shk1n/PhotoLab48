@@ -10,82 +10,41 @@ struct WidgetTrayView: View {
     }
 
     var body: some View {
-        ZStack {
-            PLColor.background.ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                PLSheetHeader("Виджеты", subtitle: "Настройте верхнюю панель камеры", onClose: { dismiss() })
-
-                HStack(spacing: 6) {
-                    ForEach(WidgetCategory.allCases) { item in
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                category = item
-                            }
-                        } label: {
-                            Text(item.title)
-                                .font(PLFont.label(12))
-                                .foregroundStyle(category == item ? PLColor.onAccent : PLColor.textSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background {
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(category == item ? PLColor.accent : Color.white.opacity(0.05))
-                                }
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Категория", selection: $category) {
+                        ForEach(WidgetCategory.allCases) { item in
+                            Text(item.title).tag(item)
                         }
-                        .buttonStyle(PLPressButtonStyle())
                     }
+                    .pickerStyle(.segmented)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowBackground(Color.clear)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
 
-                ScrollView {
-                    VStack(spacing: 10) {
-                        ForEach(widgets) { widget in
-                            HStack(spacing: 12) {
-                                Image(systemName: widget.icon)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(PLColor.accent)
-                                    .frame(width: 36, height: 36)
-                                    .background {
-                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                            .fill(PLColor.surfaceRaised)
-                                    }
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(widget.title)
-                                        .font(PLFont.body(15))
-                                        .foregroundStyle(PLColor.textPrimary)
-
-                                    Text(widget.category.title)
-                                        .font(PLFont.caption(11))
-                                        .foregroundStyle(PLColor.textTertiary)
-                                }
-
-                                Spacer(minLength: 8)
-
-                                Toggle("", isOn: binding(for: widget))
-                                    .labelsHidden()
-                                    .tint(PLColor.accent)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .plGlass(cornerRadius: 18, tint: PLColor.surface.opacity(0.6))
+                Section {
+                    ForEach(widgets) { widget in
+                        Toggle(isOn: binding(for: widget)) {
+                            Label(widget.title, systemImage: widget.icon)
                         }
-
-                        Text("Виджеты отображаются в верхней панели. В Pro-режиме доступны ручные параметры, в Simple — только основные.")
-                            .font(PLFont.caption(11))
-                            .foregroundStyle(PLColor.textTertiary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 16)
-                            .padding(.top, 6)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 28)
+                } footer: {
+                    Text("Виджеты отображаются в верхней панели. В Pro-режиме доступны ручные параметры, в Simple — только основные.")
+                }
+            }
+            .navigationTitle("Элементы управления")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Готово") { dismiss() }
+                        .fontWeight(.semibold)
                 }
             }
         }
         .preferredColorScheme(.dark)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func binding(for widget: CameraWidget) -> Binding<Bool> {

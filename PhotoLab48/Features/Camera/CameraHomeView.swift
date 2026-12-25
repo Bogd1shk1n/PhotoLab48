@@ -31,8 +31,6 @@ struct CameraHomeView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            PLColor.background.ignoresSafeArea()
-
             ViewfinderPlaceholderView(
                 showGrid: gridEnabled,
                 showHistogram: isProMode && histogramEnabled,
@@ -42,9 +40,9 @@ struct CameraHomeView: View {
 
             LinearGradient(
                 colors: [
-                    Color.black.opacity(0.42),
+                    Color.black.opacity(0.44),
                     Color.clear,
-                    Color.black.opacity(0.62)
+                    Color.black.opacity(0.18)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -60,36 +58,47 @@ struct CameraHomeView: View {
                 TopWidgetBar(
                     widgets: visibleWidgets,
                     value: valueForWidget,
-                    onTap: handleWidgetTap
+                    menuOptions: { widget in menuOptions(for: widget) },
+                    onTap: handleWidgetTap,
+                    onSelect: { widget, option in
+                        selectMenuOption(option, for: widget)
+                    }
                 )
-                .padding(.top, 10)
+                .padding(.top, 8)
+
+                if isProMode && histogramEnabled {
+                    HStack {
+                        HistogramCard()
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
 
                 Spacer(minLength: 0)
 
                 bottomControls
             }
-            .padding(.bottom, 6)
+            .padding(.bottom, 4)
 
             if let toastMessage {
                 Text(toastMessage)
-                    .font(PLFont.caption(13))
-                    .foregroundStyle(PLColor.textPrimary)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .plGlass(cornerRadius: 18)
+                    .background(Color.black.opacity(0.68), in: Capsule())
                     .padding(.horizontal, 24)
-                    .padding(.top, 128)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.top, 132)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                     .allowsHitTesting(false)
             }
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showWidgetTray) {
             WidgetTrayView(enabledWidgetIDs: $enabledWidgetIDs)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(PLColor.background)
         }
         .sheet(item: $activeParameter) { parameter in
             ParameterSheetView(
@@ -99,7 +108,6 @@ struct CameraHomeView: View {
                     set: { proValues[parameter.rawValue] = $0 }
                 )
             )
-            .presentationBackground(PLColor.background)
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheetView(
@@ -109,81 +117,69 @@ struct CameraHomeView: View {
                 resolution: resolution,
                 format: format
             )
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(PLColor.background)
         }
         .sheet(isPresented: $showGallery) {
             GalleryPlaceholderView()
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(PLColor.background)
         }
         .task(id: toastMessage) {
             guard toastMessage != nil else { return }
             try? await Task.sleep(nanoseconds: 1_600_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.2)) {
+            withAnimation(.easeOut(duration: 0.2)) {
                 toastMessage = nil
             }
         }
     }
 
     private var topBar: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("PHOTO LAB 48")
-                    .font(PLFont.label(12))
-                    .tracking(1.8)
-                    .foregroundStyle(PLColor.textPrimary)
-
-                Text("\(selectedMode.displayName) · \(selectedLens.rawValue) · \(resolution.uppercased())")
-                    .font(PLFont.caption(10))
-                    .foregroundStyle(PLColor.textSecondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-
+        HStack(spacing: 10) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(.snappy(duration: 0.25)) {
                     isProMode.toggle()
                 }
             } label: {
-                Text(isProMode ? "PRO" : "SIMPLE")
-                    .font(PLFont.label(10))
-                    .tracking(1.1)
-                    .foregroundStyle(isProMode ? PLColor.onAccent : PLColor.textPrimary)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 8)
-                    .background {
-                        Capsule()
-                            .fill(isProMode ? PLColor.accent : Color.white.opacity(0.10))
-                    }
-                    .overlay {
-                        Capsule()
-                            .stroke(PLColor.stroke, lineWidth: 0.8)
-                    }
+                Text("PRO")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(isProMode ? PLStyle.cameraYellow : Color.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(Capsule().fill(PLStyle.controlBackground))
             }
             .buttonStyle(PLPressButtonStyle())
             .accessibilityLabel(isProMode ? "Выключить Pro-режим" : "Включить Pro-режим")
 
-            Button {
-                showToast("Переключение камеры — Этап 4")
+            Spacer(minLength: 8)
+
+            Menu {
+                Button {
+                    showWidgetTray = true
+                } label: {
+                    Label("Элементы управления", systemImage: "slider.horizontal.3")
+                }
+                Button {
+                    showSettings = true
+                } label: {
+                    Label("Настройки", systemImage: "gearshape")
+                }
+                Divider()
+                Button {
+                    showToast("Переключение камеры — Этап 4")
+                } label: {
+                    Label("Переключить камеру", systemImage: "arrow.triangle.2.circlepath.camera")
+                }
             } label: {
-                Image(systemName: "arrow.triangle.2.circlepath.camera")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(PLColor.textPrimary)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
                     .frame(width: 36, height: 36)
-                    .plGlass(cornerRadius: 18)
+                    .background(PLStyle.controlBackground, in: Circle())
             }
-            .buttonStyle(PLPressButtonStyle())
-            .accessibilityLabel("Переключить камеру")
+            .accessibilityLabel("Ещё")
         }
     }
 
     private var bottomControls: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             if isProMode {
                 ProQuickBar(values: proValues, onTap: { parameter in
                     activeParameter = parameter
@@ -195,10 +191,14 @@ struct CameraHomeView: View {
                 selection: selectedLens,
                 isLocked: isLensLocked,
                 onSelect: { lens in
-                    selectedLens = lens
+                    withAnimation(.snappy(duration: 0.2)) {
+                        selectedLens = lens
+                    }
                 },
                 onToggleLock: {
-                    isLensLocked.toggle()
+                    withAnimation(.snappy(duration: 0.2)) {
+                        isLensLocked.toggle()
+                    }
                     showToast(isLensLocked ? "Объектив зафиксирован" : "Объектив разблокирован")
                 }
             )
@@ -206,23 +206,26 @@ struct CameraHomeView: View {
             ShutterBar(
                 onGallery: { showGallery = true },
                 onShutter: { showToast("Съёмка кадра — Этап 4") },
-                onControls: { showWidgetTray = true }
+                onSwitch: { showToast("Переключение камеры — Этап 4") }
             )
 
             ModeStrip(selection: selectedMode, onSelect: { mode in
-                selectedMode = mode
-                if mode.keepsProControls {
-                    isProMode = true
+                withAnimation(.snappy(duration: 0.25)) {
+                    selectedMode = mode
+                    if mode.keepsProControls {
+                        isProMode = true
+                    }
                 }
             })
         }
-        .padding(.top, 8)
+        .padding(.top, 18)
         .padding(.bottom, 2)
         .background {
             LinearGradient(
                 colors: [
                     Color.clear,
-                    Color.black.opacity(0.36)
+                    Color.black.opacity(0.44),
+                    Color.black.opacity(0.78)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -230,7 +233,7 @@ struct CameraHomeView: View {
             .ignoresSafeArea(edges: .bottom)
             .allowsHitTesting(false)
         }
-        .animation(.easeInOut(duration: 0.22), value: isProMode)
+        .animation(.snappy(duration: 0.28), value: isProMode)
     }
 
     private var visibleWidgets: [CameraWidget] {
@@ -278,22 +281,46 @@ struct CameraHomeView: View {
         proValues[parameter.rawValue] ?? parameter.defaultValue
     }
 
-    private func handleWidgetTap(_ widget: CameraWidget) {
+    private func menuOptions(for widget: CameraWidget) -> [String]? {
         switch widget.id {
         case "flash":
-            flashMode = nextValue(after: flashMode, in: flashModes)
+            return flashModes
         case "timer":
-            timerMode = nextValue(after: timerMode, in: timerModes)
+            return timerModes
         case "resolution":
-            resolution = nextValue(after: resolution, in: resolutions)
+            return resolutions
         case "format":
-            format = nextValue(after: format, in: formats)
+            return formats
+        case "grid", "histogram", "level":
+            return ["Выкл", "Вкл"]
+        default:
+            return nil
+        }
+    }
+
+    private func selectMenuOption(_ option: String, for widget: CameraWidget) {
+        switch widget.id {
+        case "flash":
+            flashMode = option
+        case "timer":
+            timerMode = option
+        case "resolution":
+            resolution = option
+        case "format":
+            format = option
         case "grid":
-            gridEnabled.toggle()
+            gridEnabled = (option == "Вкл")
         case "histogram":
-            histogramEnabled.toggle()
+            histogramEnabled = (option == "Вкл")
         case "level":
-            levelEnabled.toggle()
+            levelEnabled = (option == "Вкл")
+        default:
+            break
+        }
+    }
+
+    private func handleWidgetTap(_ widget: CameraWidget) {
+        switch widget.id {
         case "iso":
             activeParameter = .iso
         case "shutter":
@@ -307,13 +334,6 @@ struct CameraHomeView: View {
         default:
             showWidgetTray = true
         }
-    }
-
-    private func nextValue(after current: String, in values: [String]) -> String {
-        guard let index = values.firstIndex(of: current) else {
-            return values.first ?? current
-        }
-        return values[(index + 1) % values.count]
     }
 
     private func showToast(_ message: String) {

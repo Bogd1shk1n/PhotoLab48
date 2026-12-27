@@ -176,7 +176,7 @@ final class CameraController: NSObject, ObservableObject {
         var bestFormat: AVCaptureDevice.Format?
         var bestFrameRate: Double = -1
         for format in device.formats {
-            let frame = format.videoSupportedFrameRates.max() ?? 0
+            let frame = format.videoSupportedFrameRateRanges.map { $0.maxFrameRate }.max() ?? 0
             if frame > bestFrameRate {
                 bestFrameRate = frame
                 bestFormat = format
@@ -718,7 +718,7 @@ final class CameraController: NSObject, ObservableObject {
     private func formatShutter(_ duration: Double) -> String {
         if duration >= 1 {
             let intPart = Int(duration)
-            if intPart == duration { return "\(intPart)″" }
+            if Double(intPart) == duration { return "\(intPart)″" }
             return String(format: "%.1f″", duration)
         }
         let denominator = Int((1.0 / duration).rounded())
@@ -853,7 +853,8 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         DispatchQueue.main.async { [weak self] in
             if let image = image {
                 self?.lastCapturedImage = image
-                if let size = image.size, size.width > 0, size.height > 0 {
+                let size = image.size
+                if size.width > 0, size.height > 0 {
                     let megapixels = Int((size.width * size.height) / 1_000_000)
                     self?.notice = "Снят: \(Int(size.width)) × \(Int(size.height)) · \(megapixels) Мп"
                 }

@@ -64,8 +64,6 @@ struct CameraPreviewView: UIViewRepresentable {
             addGestureRecognizer(tap)
 
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-            pinch.minimumScale = 0.05
-            pinch.maximumScale = 20
             pinch.delegate = self
             addGestureRecognizer(pinch)
 

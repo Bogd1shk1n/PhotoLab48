@@ -197,3 +197,51 @@ enum PhotoStyle: String, CaseIterable, Identifiable {
         }
     }
 }
+
+/// Режимы съёмки камеры iOS 18 (порядок как в ленте режимов: слева направо).
+enum CameraMode: String, CaseIterable, Identifiable {
+    case timeLapse = "ТАЙМЛАПС"
+    case sloMo = "ЗАМЕДЛЕННАЯ"
+    case cinematic = "КИНО"
+    case video = "ВИДЕО"
+    case photo = "ФОТО"
+    case portrait = "ПОРТРЕТ"
+    case pano = "ПАНОРАМА"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+
+    /// Режимы, в которых интерфейс ведёт себя как в видео (фонарик, запись, таймер записи).
+    var isVideoLike: Bool {
+        switch self {
+        case .timeLapse, .sloMo, .cinematic, .video:
+            return true
+        case .photo, .portrait, .pano:
+            return false
+        }
+    }
+
+    /// Режимы, в которых кнопка спуска запускает видеозапись.
+    var recordsVideo: Bool {
+        self == .video || self == .cinematic || self == .sloMo
+    }
+}
+
+/// Пресеты зума iPhone 15 Pro Max: .5, 1×, 2 (кроп основной), 5 (телефото).
+struct ZoomPreset: Identifiable, Hashable {
+    let value: Double
+    let label: String
+
+    var id: Double { value }
+
+    static let backPresets: [ZoomPreset] = [
+        ZoomPreset(value: 0.5, label: ".5"),
+        ZoomPreset(value: 1.0, label: "1×"),
+        ZoomPreset(value: 2.0, label: "2"),
+        ZoomPreset(value: 5.0, label: "5")
+    ]
+
+    static let frontPresets: [ZoomPreset] = [
+        ZoomPreset(value: 1.0, label: "1×")
+    ]
+}

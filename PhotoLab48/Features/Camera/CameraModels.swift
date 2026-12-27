@@ -169,3 +169,31 @@ struct CameraWidget: Identifiable, Hashable {
         all.first { $0.id == id }
     }
 }
+
+enum PhotoStyle: String, CaseIterable, Identifiable {
+    case standard = "Стандартный"
+    case vivid = "Яркий"
+    case warm = "Тёплый"
+    case cool = "Холодный"
+    case dramatic = "Драматичный"
+    case mono = "Ч/Б"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .standard:
+            return "circle"
+        case .vivid:
+            return "sun.max.fill"
+        case .warm:
+            return "thermometer.sun.fill"
+        case .cool:
+            return "snowflake"
+        case .dramatic:
+            return "camera.filters"
+        case .mono:
+            return "circle.lefthalf.filled"
+        }
+    }
+}

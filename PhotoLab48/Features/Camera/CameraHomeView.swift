@@ -13,6 +13,10 @@ struct CameraHomeView: View {
     @State private var timerMode = "Выкл"
     @State private var resolution = "48 Мп"
     @State private var format = "HEIC"
+    @State private var livePhotoEnabled = false
+    @State private var photoStyle: PhotoStyle = .standard
+    @State private var showToolsPanel = false
+    @State private var activeStyleMenu = false
 
     @State private var gridEnabled = true
     @State private var histogramEnabled = false
@@ -128,6 +132,43 @@ struct CameraHomeView: View {
                 }
                 .zIndex(10)
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            }
+
+            if activeStyleMenu {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture { dismissOverlays() }
+
+                    TopOptionMenu(
+                        title: "Стиль",
+                        options: PhotoStyle.allCases.map { $0.rawValue },
+                        selection: photoStyle.rawValue,
+                        onSelect: { option in
+                            if let style = PhotoStyle(rawValue: option) {
+                                photoStyle = style
+                                camera.setPhotoStyle(style)
+                            }
+                            dismissOverlays()
+                        }
+                    )
+                    .padding(.top, 112)
+                }
+                .zIndex(10)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            }
+
+            if showToolsPanel {
+                ZStack(alignment: .bottom) {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { showToolsPanel = false } }
+
+                    toolsPanel
+                        .padding(.bottom, 128)
+                }
+                .zIndex(12)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             if let parameter = activeParameter {
@@ -250,8 +291,60 @@ struct CameraHomeView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 14) {
+            Button {
+                if let widget = CameraWidget.widget(withID: "flash") { cycleMenuOption(for: widget) }
+            } label: {
+                Image(systemName: flashMode == "Выкл" ? "bolt.slash.fill" : "bolt.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(flashMode == "Авто" ? PLStyle.cameraYellow : Color.white.opacity(0.9))
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Вспышка: \(flashMode)")
+
+            Button {
+                livePhotoEnabled.toggle()
+                camera.setLivePhoto(livePhotoEnabled)
+                haptic()
+            } label: {
+                Image(systemName: "livephoto")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(livePhotoEnabled ? PLStyle.cameraYellow : Color.white.opacity(0.9))
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Live Photo")
+
+            Button {
+                selectMode(selectedMode == .macro ? .auto : .macro)
+            } label: {
+                Image(systemName: "camera.macro")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(selectedMode == .macro ? PLStyle.cameraYellow : Color.white.opacity(0.9))
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Макро")
+
+            Button {
+                if let widget = CameraWidget.widget(withID: "format") { cycleMenuOption(for: widget) }
+            } label: {
+                Text(format == "HEIC" ? "HEIF" : format)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            .accessibilityLabel("Формат: \(format)")
+
             Spacer(minLength: 8)
+
+            Button {
+                withAnimation(.snappy(duration: 0.25)) { showToolsPanel.toggle() }
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(PLStyle.controlBackground, in: Circle())
+            }
+            .accessibilityLabel("Инструменты")
 
             Menu {
                 Button {
@@ -281,6 +374,82 @@ struct CameraHomeView: View {
         }
     }
 
+    private var toolsPanel: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                toolTile("Вспышка", "bolt.fill") { openWidgetMenu("flash") }
+                toolTile("Live Photo", "livephoto") {
+                    livePhotoEnabled.toggle()
+                    camera.setLivePhoto(livePhotoEnabled)
+                    haptic()
+                }
+                toolTile("Формат", "photo") { openWidgetMenu("format") }
+            }
+            HStack(spacing: 8) {
+                toolTile("Таймер", "timer") { openWidgetMenu("timer") }
+                toolTile("Экспозиция", "plusminus") {
+                    withAnimation(.snappy(duration: 0.2)) { showToolsPanel = false }
+                    presentParameter(.ev)
+                }
+                toolTile("Стили", "camera.filters") {
+                    withAnimation(.snappy(duration: 0.2)) { showToolsPanel = false }
+                    activeStyleMenu = true
+                }
+            }
+            HStack(spacing: 8) {
+                toolTile("Фильтр", "camera.filters") {
+                    withAnimation(.snappy(duration: 0.2)) { showToolsPanel = false }
+                    activeStyleMenu = true
+                }
+                toolTile("Глубина", "circle.dotted") {
+                    withAnimation(.snappy(duration: 0.2)) { showToolsPanel = false }
+                    selectMode(.portrait)
+                }
+                toolTile("Ночной режим", "moon.stars.fill") {
+                    withAnimation(.snappy(duration: 0.2)) { showToolsPanel = false }
+                    selectMode(.night)
+                }
+            }
+        }
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+        )
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Инструменты камеры")
+    }
+
+    private func toolTile(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 20, weight: .regular))
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 72)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PLPressButtonStyle())
+        .accessibilityLabel(title)
+    }
+
+    private func openWidgetMenu(_ id: String) {
+        guard let widget = CameraWidget.widget(withID: id) else { return }
+        withAnimation(.snappy(duration: 0.25)) {
+            showToolsPanel = false
+            activeParameter = nil
+            activeMenuWidget = widget
+        }
+    }
+
     private var bottomControls: some View {
         VStack(spacing: 12) {
             if isProMode {
@@ -303,8 +472,12 @@ struct CameraHomeView: View {
                 selection: camera.currentLens,
                 isLocked: isLensLocked,
                 lenses: availableLenses,
+                currentZoom: camera.currentZoom,
                 onSelect: { lens in
                     camera.selectLens(lens)
+                },
+                onZoom: { value in
+                    camera.setZoom(value)
                 },
                 onToggleLock: toggleLensLock
             )
@@ -626,6 +799,8 @@ struct CameraHomeView: View {
         withAnimation(.easeOut(duration: 0.15)) {
             activeMenuWidget = nil
             activeParameter = nil
+            activeStyleMenu = false
+            showToolsPanel = false
         }
     }
 

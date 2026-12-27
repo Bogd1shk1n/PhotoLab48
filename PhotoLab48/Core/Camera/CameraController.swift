@@ -6,6 +6,7 @@ import Photos
 import CoreMedia
 import CoreImage
 import Vision
+import ImageIO
 
 struct SequenceShot {
     let flash: String

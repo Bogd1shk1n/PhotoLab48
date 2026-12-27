@@ -28,6 +28,17 @@ enum LensOption: String, CaseIterable, Identifiable {
             return "12 Мп"
         }
     }
+
+    var cameraZoom: Double {
+        switch self {
+        case .ultraWide:
+            return 0.5
+        case .wide:
+            return 1.0
+        case .telephoto:
+            return 5.0
+        }
+    }
 }
 
 enum ShootingMode: String, CaseIterable, Identifiable {
@@ -47,7 +58,11 @@ enum ShootingMode: String, CaseIterable, Identifiable {
     var displayName: String { rawValue }
 
     var keepsProControls: Bool {
-        self == .manual
+        self == .manual || self == .night || self == .longExposure
+    }
+
+    var isSequenceMode: Bool {
+        self == .bracketing || self == .hdr || self == .burst
     }
 }
 

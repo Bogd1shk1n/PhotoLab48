@@ -6,9 +6,7 @@ struct CameraHomeView: View {
     @Environment(\.openURL) private var openURL
     @StateObject private var camera = CameraController()
 
-    @State private var isProMode = false
     @State private var selectedMode: ShootingMode = .auto
-    @State private var selectedLens: LensOption = .wide
     @State private var isLensLocked = false
 
     @State private var flashMode = "Авто"
@@ -25,15 +23,24 @@ struct CameraHomeView: View {
     @State private var activeParameter: ProParameter?
     @State private var activeMenuWidget: CameraWidget?
 
+    @State private var bracketCount = 3
+    @State private var bracketStep = "0.7"
+    @State private var burstCount = 5
+
     @State private var showWidgetTray = false
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var toastMessage: String?
 
     private let flashModes = ["Авто", "Вкл", "Выкл"]
-    private let timerModes = ["Выкл", "3 с", "10 с"]
+    private let timerModes = ["Выкл", "3 с", "5 с", "10 с"]
     private let resolutions = ["48 Мп", "24 Мп", "12 Мп", "Макс", "Авто"]
     private let formats = ["HEIC", "JPEG", "ProRAW", "RAW+HEIC"]
+    private let bracketCounts = [3, 5, 7]
+    private let bracketSteps = ["0.3", "0.7", "1.0", "1.3"]
+    private let burstCounts = [3, 5, 10, 20]
+
+    private var isProMode: Bool { selectedMode.keepsProControls }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -177,6 +184,7 @@ struct CameraHomeView: View {
         .onAppear {
             camera.start()
             camera.setResolution(resolution)
+            refreshProValues()
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -193,8 +201,8 @@ struct CameraHomeView: View {
             showToast(message)
             camera.notice = nil
         }
-        .onChange(of: camera.isFrontCamera) { _, _ in
-            selectedLens = .wide
+        .onChange(of: camera.manualValuesVersion) { _, _ in
+            refreshProValues()
         }
         .task(id: toastMessage) {
             guard toastMessage != nil else { return }
@@ -209,9 +217,14 @@ struct CameraHomeView: View {
     @ViewBuilder
     private var previewArea: some View {
         if camera.isReady {
-            CameraPreviewView(session: camera.session, onTap: { point in
-                camera.focus(at: point)
-            })
+            CameraPreviewView(
+                session: camera.session,
+                currentZoom: camera.currentZoom,
+                onTap: { point in
+                    camera.focus(at: point)
+                },
+                onPinch: handlePinch
+            )
             .ignoresSafeArea()
 
             if gridEnabled {
@@ -238,21 +251,6 @@ struct CameraHomeView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            Button {
-                withAnimation(.snappy(duration: 0.25)) {
-                    isProMode.toggle()
-                }
-            } label: {
-                Text("PRO")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(isProMode ? PLStyle.cameraYellow : Color.white)
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(Capsule().fill(PLStyle.controlBackground))
-            }
-            .buttonStyle(PLPressButtonStyle())
-            .accessibilityLabel(isProMode ? "Выключить Pro-режим" : "Включить Pro-режим")
-
             Spacer(minLength: 8)
 
             Menu {
@@ -296,24 +294,19 @@ struct CameraHomeView: View {
                     }
                 )
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
+            } else {
+                modePanel
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             ZoomSelector(
-                selection: selectedLens,
+                selection: camera.currentLens,
                 isLocked: isLensLocked,
                 lenses: availableLenses,
                 onSelect: { lens in
-                    withAnimation(.snappy(duration: 0.2)) {
-                        selectedLens = lens
-                    }
                     camera.selectLens(lens)
                 },
-                onToggleLock: {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        isLensLocked.toggle()
-                    }
-                    showToast(isLensLocked ? "Объектив зафиксирован" : "Объектив разблокирован")
-                }
+                onToggleLock: toggleLensLock
             )
 
             ShutterBar(
@@ -327,14 +320,7 @@ struct CameraHomeView: View {
                 }
             )
 
-            ModeStrip(selection: selectedMode, onSelect: { mode in
-                withAnimation(.snappy(duration: 0.25)) {
-                    selectedMode = mode
-                    if mode.keepsProControls {
-                        isProMode = true
-                    }
-                }
-            })
+            ModeStrip(selection: selectedMode, onSelect: selectMode)
         }
         .padding(.top, 18)
         .padding(.bottom, 2)
@@ -352,7 +338,65 @@ struct CameraHomeView: View {
             .allowsHitTesting(false)
         }
         .animation(.snappy(duration: 0.28), value: isProMode)
+        .animation(.snappy(duration: 0.28), value: selectedMode)
     }
+
+    // MARK: Mode-specific panel
+
+    @ViewBuilder
+    private var modePanel: some View {
+        switch selectedMode {
+        case .bracketing:
+            ModeChipsPanel(
+                rows: [
+                    .init(label: "Кадры", options: bracketCounts.map { "\($0)" }, selection: "\(bracketCount)"),
+                    .init(label: "Шаг EV", options: bracketSteps, selection: bracketStep)
+                ],
+                onSelect: { index, option in
+                    if index == 0 {
+                        bracketCount = bracketCounts.first(where: { "\($0)" == option }) ?? 3
+                    } else {
+                        bracketStep = option
+                    }
+                    haptic()
+                }
+            )
+        case .burst:
+            ModeChipsPanel(
+                rows: [
+                    .init(label: "Кадры", options: burstCounts.map { "\($0)" }, selection: "\(burstCount)")
+                ],
+                onSelect: { _, option in
+                    burstCount = burstCounts.first(where: { "\($0)" == option }) ?? 5
+                    haptic()
+                }
+            )
+        case .timer:
+            ModeChipsPanel(
+                rows: [
+                    .init(label: "Задержка", options: timerModes, selection: timerMode)
+                ],
+                onSelect: { _, option in
+                    timerMode = option
+                    haptic()
+                }
+            )
+        case .night:
+            InfoPanel(icon: "moon.stars.fill", text: "ISO 100 · выдержка ~0.5с · авто стабилизация")
+        case .longExposure:
+            InfoPanel(icon: "timer", text: "Выдержка ≥ 0.5с · ISO 100")
+        case .hdr:
+            InfoPanel(icon: "photo.stack", text: "3 кадра · EV -1.0 / 0.0 / +1.0")
+        case .portrait:
+            InfoPanel(icon: "person.crop.square", text: "Портрет · фотография с глубиной резкости")
+        case .macro:
+            InfoPanel(icon: "magnifyingglass", text: "Ультраширокая 0.5× · макросъёмка")
+        default:
+            EmptyView()
+        }
+    }
+
+    // MARK: Overlays
 
     private var permissionOverlay: some View {
         statusCard(title: "Нет доступа к камере", message: "Разрешите Photo Lab 48 использовать камеру в Настройках.") {
@@ -585,9 +629,69 @@ struct CameraHomeView: View {
         }
     }
 
+    // MARK: Modes / capture
+
+    private func selectMode(_ mode: ShootingMode) {
+        if selectedMode == mode { return }
+        withAnimation(.snappy(duration: 0.25)) {
+            selectedMode = mode
+        }
+        camera.applyMode(mode)
+        haptic()
+    }
+
+    private func handlePinch(_ desired: Double) {
+        guard !isLensLocked else { return }
+        camera.setZoom(desired)
+    }
+
+    private func toggleLensLock() {
+        withAnimation(.snappy(duration: 0.2)) {
+            isLensLocked.toggle()
+        }
+        showToast(isLensLocked ? "Объектив зафиксирован" : "Объектив разблокирован")
+        haptic()
+    }
+
     private func capturePhoto() {
         guard camera.countdown == nil else { return }
-        camera.capture(flash: flashMode, timer: timerMode, format: format, resolution: resolution)
+        switch selectedMode {
+        case .bracketing:
+            camera.captureSequence(makeBracketingShots())
+        case .hdr:
+            camera.captureSequence(makeHdrShots())
+        case .burst:
+            camera.captureSequence(makeBurstShots())
+        default:
+            camera.capture(flash: flashMode, timer: timerMode, format: format, resolution: resolution)
+        }
+    }
+
+    private func makeBracketingShots() -> [SequenceShot] {
+        let step = Double(bracketStep) ?? 0.7
+        var shots: [SequenceShot] = []
+        for i in 0..<bracketCount {
+            let bias = step * (Double(i) - Double(bracketCount - 1) / 2.0)
+            shots.append(SequenceShot(flash: flashMode, format: format, evBias: Float(bias)))
+        }
+        return shots
+    }
+
+    private func makeHdrShots() -> [SequenceShot] {
+        [-1.0, 0.0, 1.0].map { value in
+            SequenceShot(flash: flashMode, format: format, evBias: Float(value))
+        }
+    }
+
+    private func makeBurstShots() -> [SequenceShot] {
+        let bias = camera.currentExposureBias()
+        return (0..<burstCount).map { _ in
+            SequenceShot(flash: flashMode, format: format, evBias: bias)
+        }
+    }
+
+    private func refreshProValues() {
+        proValues = camera.latestManualValues()
     }
 
     private func haptic() {
@@ -598,6 +702,80 @@ struct CameraHomeView: View {
         withAnimation(.easeOut(duration: 0.18)) {
             toastMessage = message
         }
+    }
+}
+
+private struct ModeChipsPanel: View {
+    struct Row {
+        let label: String
+        let options: [String]
+        let selection: String
+    }
+
+    let rows: [Row]
+    let onSelect: (Int, String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                HStack(spacing: 10) {
+                    Text(row.label)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 58, alignment: .leading)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(row.options, id: \.self) { option in
+                                Button {
+                                    onSelect(index, option)
+                                } label: {
+                                    Text(option)
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(row.selection == option ? PLStyle.cameraYellow : Color.white.opacity(0.92))
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 30)
+                                        .background(
+                                            Capsule().fill(row.selection == option ? Color.white.opacity(0.16) : Color.white.opacity(0.06))
+                                        )
+                                }
+                                .buttonStyle(PLPressButtonStyle())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(PLStyle.controlBackground)
+        )
+        .padding(.horizontal, 16)
+    }
+}
+
+private struct InfoPanel: View {
+    let icon: String
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+            Text(text)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.white.opacity(0.92))
+        .padding(.horizontal, 16)
+        .frame(height: 38)
+        .frame(maxWidth: .infinity)
+        .background(PLStyle.controlBackground, in: Capsule())
+        .padding(.horizontal, 20)
     }
 }
 

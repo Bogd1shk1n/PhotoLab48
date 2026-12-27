@@ -38,6 +38,12 @@ final class CameraController: NSObject, ObservableObject {
     private var sequenceCompleted = 0
     private var countdownTimer: Timer?
 
+    // Видеозапись и режимы iOS 18
+    private var movieOutput: AVCaptureMovieFileOutput?
+    private var activeCameraMode: CameraMode = .photo
+    private var aspectRatioSetting = "4:3"
+    private var recordingTimer: Timer?
+
     @Published var isReady = false
     @Published var permissionDenied = false
     @Published var noCamera = false
@@ -48,9 +54,14 @@ final class CameraController: NSObject, ObservableObject {
     @Published var currentLens: LensOption = .wide
     @Published var currentZoom: Double = 1.0
     @Published var manualValuesVersion = 0
+    @Published var cameraMode: CameraMode = .photo
+    @Published var isRecording = false
+    @Published var recordingSeconds = 0
+    @Published var isTorchOn = false
 
     deinit {
         countdownTimer?.invalidate()
+        recordingTimer?.invalidate()
     }
 
     // MARK: Lifecycle
@@ -145,6 +156,12 @@ final class CameraController: NSObject, ObservableObject {
         output.isAppleProRAWEnabled = output.isAppleProRAWSupported
         if #available(iOS 17.0, *) {
             output.isAutoDeferredPhotoDeliveryEnabled = true
+        }
+
+        let movie = AVCaptureMovieFileOutput()
+        if session.canAddOutput(movie) {
+            session.addOutput(movie)
+            movieOutput = movie
         }
 
         if let dims = chooseDimensions(format: device.activeFormat, requested: requestedResolution) {
@@ -323,10 +340,10 @@ final class CameraController: NSObject, ObservableObject {
             return desired > 0.78 ? .wide : .ultraWide
         case .wide:
             if desired < 0.70 { return .ultraWide }
-            if desired >= 2.3 { return .telephoto }
+            if desired >= 4.6 { return .telephoto }
             return .wide
         case .telephoto:
-            if desired < 2.05 { return .wide }
+            if desired < 4.4 { return .wide }
             return .telephoto
         }
     }
@@ -338,7 +355,7 @@ final class CameraController: NSObject, ObservableObject {
         case .ultraWide:
             factor = 1.0
         case .wide:
-            factor = min(max(desiredZoom, device.minAvailableVideoZoomFactor), min(2.2, device.maxAvailableVideoZoomFactor))
+            factor = min(max(desiredZoom, device.minAvailableVideoZoomFactor), min(4.6, device.maxAvailableVideoZoomFactor))
         case .telephoto:
             factor = min(max(desiredZoom / 5.0, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
         }
@@ -412,6 +429,84 @@ final class CameraController: NSObject, ObservableObject {
     func setPhotoStyle(_ style: PhotoStyle) {
         sessionQueue.async { [weak self] in
             self?.photoStyle = style
+        }
+    }
+
+    // MARK: Режимы iOS 18, фонарик, соотношение сторон
+
+    func setCameraMode(_ mode: CameraMode) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            if let movie = self.movieOutput, movie.isRecording {
+                movie.stopRecording()
+            }
+            self.activeCameraMode = mode
+            if let device = self.currentDevice {
+                self.prepareDevice(device)
+            }
+            self.session.beginConfiguration()
+            let preset: AVCaptureSession.Preset
+            if mode == .sloMo {
+                preset = .hd1920x1080
+            } else if mode.isVideoLike {
+                preset = .high
+            } else {
+                preset = .photo
+            }
+            if self.session.canSetSessionPreset(preset) {
+                self.session.sessionPreset = preset
+            }
+            self.session.commitConfiguration()
+
+            if let device = self.currentDevice, mode == .sloMo {
+                self.configureSlowMotion(device)
+            }
+            if let output = self.photoOutput {
+                output.isDepthDataDeliveryEnabled = (mode == .portrait) && output.isDepthDataDeliverySupported
+            }
+            self.applyAllSettingsLocked()
+            DispatchQueue.main.async {
+                self.cameraMode = mode
+                self.manualValuesVersion += 1
+            }
+        }
+    }
+
+    private func configureSlowMotion(_ device: AVCaptureDevice) {
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+        let format = device.formats.first { format in
+            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            guard dims.width == 1920, dims.height == 1080 else { return false }
+            return format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 120 }
+        } ?? device.formats.first { $0.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 120 } }
+        guard let target = format else { return }
+        device.activeFormat = target
+        if target.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 120 && 120 <= $0.maxFrameRate }) {
+            let duration = CMTime(value: 1, timescale: 120)
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+        }
+    }
+
+    func setTorch(_ on: Bool) {
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.currentDevice else { return }
+            guard device.hasTorch, device.isTorchModeSupported(on ? .on : .off) else { return }
+            guard (try? device.lockForConfiguration()) != nil else { return }
+            if on {
+                try? device.setTorchModeOn(level: AVCaptureDevice.maxAvailableTorchLevel)
+            } else {
+                device.torchMode = .off
+            }
+            device.unlockForConfiguration()
+            DispatchQueue.main.async { self.isTorchOn = on }
+        }
+    }
+
+    func setAspectRatio(_ value: String) {
+        sessionQueue.async { [weak self] in
+            self?.aspectRatioSetting = value
         }
     }
 
@@ -878,6 +973,28 @@ final class CameraController: NSObject, ObservableObject {
         return UIImage(cgImage: cg).jpegData(compressionQuality: 0.96) ?? data
     }
 
+    /// Кроп по центру под соотношение сторон 1:1 или 16:9 (4:3 — нативный кадр, без изменений).
+    private func applyAspectCrop(_ ratio: String, to data: Data) -> Data {
+        guard ratio == "1:1" || ratio == "16:9" else { return data }
+        guard let input = CIImage(data: data) else { return data }
+        let extent = input.extent
+        guard extent.width > 0, extent.height > 0 else { return data }
+        let current = extent.width / extent.height
+        let target: CGFloat = ratio == "1:1" ? 1.0 : 16.0 / 9.0
+        var rect = extent
+        if target < current {
+            let width = extent.height * target
+            rect = CGRect(x: extent.midX - width / 2, y: extent.minY, width: width, height: extent.height)
+        } else if target > current {
+            let height = extent.width / target
+            rect = CGRect(x: extent.minX, y: extent.midY - height / 2, width: extent.width, height: height)
+        }
+        let cropped = input.cropped(to: rect)
+        let context = CIContext(options: nil)
+        guard let cgImage = context.createCGImage(cropped, from: rect) else { return data }
+        return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.98) ?? data
+    }
+
     private func fileExtension(for data: Data) -> String {
         let bytes = [UInt8](data.prefix(12))
         if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xD8 {
@@ -904,6 +1021,75 @@ final class CameraController: NSObject, ObservableObject {
             }, completionHandler: nil)
         }
     }
+
+    // MARK: Видеозапись
+
+    func toggleRecording() {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard let movie = self.movieOutput else {
+                self.notify("Видеозапись недоступна")
+                return
+            }
+            if movie.isRecording {
+                movie.stopRecording()
+                return
+            }
+            guard self.session.isRunning else {
+                self.notify("Камера ещё запускается…")
+                return
+            }
+            if let connection = movie.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            }
+            let url = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("pl48-video-\(UUID().uuidString).mov")
+            movie.startRecording(to: url, recordingDelegate: self)
+            DispatchQueue.main.async {
+                self.isRecording = true
+                self.recordingSeconds = 0
+                self.startRecordingTimer()
+            }
+        }
+    }
+
+    private func startRecordingTimer() {
+        recordingTimer?.invalidate()
+        recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.recordingSeconds += 1
+        }
+    }
+
+    private func finishRecordingSuccessfully(error: Error?) -> Bool {
+        if error == nil { return true }
+        let nsError = error as NSError?
+        return (nsError?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) ?? false
+    }
+
+    private func saveVideoToPhotoLibrary(url: URL) {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        if let cgImage = try? generator.copyCGImage(at: .zero, actualTime: nil) {
+            let image = UIImage(cgImage: cgImage)
+            DispatchQueue.main.async { [weak self] in
+                self?.lastCapturedImage = image
+            }
+        }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .video, fileURL: url, options: nil)
+            }, completionHandler: { _, _ in
+                try? FileManager.default.removeItem(at: url)
+            })
+        }
+    }
 }
 
 extension CameraController: AVCapturePhotoCaptureDelegate {
@@ -922,7 +1108,8 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             return
         }
 
-        let finalData = applyPhotoStyle(photoStyle, to: data)
+        let styledData = applyPhotoStyle(photoStyle, to: data)
+        let finalData = applyAspectCrop(aspectRatioSetting, to: styledData)
         let ext = fileExtension(for: finalData)
         _ = CaptureStorage.save(data: finalData, fileExtension: ext)
         let image = UIImage(data: finalData)
@@ -964,6 +1151,25 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
             self.applyAllSettingsLocked()
+        }
+    }
+}
+
+extension CameraController: AVCaptureFileOutputRecordingDelegate {
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
+        DispatchQueue.main.async { [weak self] in
+            self?.recordingTimer?.invalidate()
+            self?.recordingTimer = nil
+            self?.isRecording = false
+            self?.recordingSeconds = 0
+        }
+        if finishRecordingSuccessfully(error: error) {
+            saveVideoToPhotoLibrary(url: outputFileURL)
+        } else {
+            if let error = error {
+                notify("Ошибка видеозаписи: \(error.localizedDescription)")
+            }
+            try? FileManager.default.removeItem(at: outputFileURL)
         }
     }
 }

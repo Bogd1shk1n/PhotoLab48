@@ -8,6 +8,8 @@ struct CameraPreviewView: UIViewRepresentable {
     var currentZoom: Double = 1.0
     var onTap: (CGPoint) -> Void
     var onPinch: (Double) -> Void
+    var onSwipeLeft: (() -> Void)? = nil
+    var onSwipeRight: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
@@ -15,6 +17,8 @@ struct CameraPreviewView: UIViewRepresentable {
         view.previewLayer.videoGravity = .resizeAspectFill
         view.onTap = onTap
         view.onPinch = onPinch
+        view.onSwipeLeft = onSwipeLeft
+        view.onSwipeRight = onSwipeRight
         view.currentZoom = currentZoom
         view.updateRotation()
         return view
@@ -26,6 +30,8 @@ struct CameraPreviewView: UIViewRepresentable {
         }
         uiView.onTap = onTap
         uiView.onPinch = onPinch
+        uiView.onSwipeLeft = onSwipeLeft
+        uiView.onSwipeRight = onSwipeRight
         uiView.currentZoom = currentZoom
         uiView.updateRotation()
     }
@@ -41,6 +47,8 @@ struct CameraPreviewView: UIViewRepresentable {
 
         var onTap: ((CGPoint) -> Void)?
         var onPinch: ((Double) -> Void)?
+        var onSwipeLeft: (() -> Void)?
+        var onSwipeRight: (() -> Void)?
         var currentZoom: Double = 1.0
 
         private var pinchStartZoom: Double = 1.0
@@ -66,6 +74,16 @@ struct CameraPreviewView: UIViewRepresentable {
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
             pinch.delegate = self
             addGestureRecognizer(pinch)
+
+            let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
+            swipeLeft.direction = .left
+            swipeLeft.delegate = self
+            addGestureRecognizer(swipeLeft)
+
+            let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
+            swipeRight.direction = .right
+            swipeRight.delegate = self
+            addGestureRecognizer(swipeRight)
 
             reticleLayer.strokeColor = UIColor(red: 1.0, green: 0.839, blue: 0.0, alpha: 1.0).cgColor
             reticleLayer.fillColor = UIColor.clear.cgColor
@@ -104,6 +122,14 @@ struct CameraPreviewView: UIViewRepresentable {
             fade.isRemovedOnCompletion = true
             reticleLayer.add(fade, forKey: "fade")
             reticleLayer.opacity = 0
+        }
+
+        @objc private func handleSwipe(_ recognizer: UISwipeGestureRecognizer) {
+            if recognizer.direction == .left {
+                onSwipeLeft?()
+            } else if recognizer.direction == .right {
+                onSwipeRight?()
+            }
         }
 
         @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {

@@ -72,7 +72,7 @@ final class LevelMonitor: ObservableObject {
 private struct ExposureSlider: View {
     @Binding var value: Double
     var onChange: (Double) -> Void
-    @State private var startValue: Double?
+    @State private var startValue: Double? = nil
 
     var body: some View {
         ZStack {

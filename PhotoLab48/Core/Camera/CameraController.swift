@@ -4,6 +4,7 @@ import Combine
 import UIKit
 import Photos
 import CoreMedia
+import CoreImage
 
 struct SequenceShot {
     let flash: String
@@ -29,6 +30,8 @@ final class CameraController: NSObject, ObservableObject {
     private var manualFocusPosition: Float = 0.5
     private var storedManual: (iso: Float?, shutter: Double?, ev: Float, wb: Float?, focus: String)?
     private var currentMode: ShootingMode = .auto
+    private var livePhotoOn = false
+    private var photoStyle: PhotoStyle = .standard
 
     private var pendingSequence: [SequenceShot] = []
     private var sequenceTotal = 0
@@ -294,7 +297,7 @@ final class CameraController: NSObject, ObservableObject {
     func setZoom(_ desired: Double) {
         sessionQueue.async { [weak self] in
             guard let self = self, let device = self.currentDevice else { return }
-            let clamped = min(max(desired, 0.5), 5.0)
+            let clamped = min(max(desired, 0.5), 25.0)
             let target = self.lensForZoom(clamped)
 
             if target != self.currentLens {
@@ -394,6 +397,21 @@ final class CameraController: NSObject, ObservableObject {
             guard let self = self else { return }
             self.requestedResolution = value
             self.applyResolutionLocked()
+        }
+    }
+
+    func setLivePhoto(_ enabled: Bool) {
+        sessionQueue.async { [weak self] in
+            guard let self = self, let output = self.photoOutput else { return }
+            guard output.isLivePhotoCaptureSupported else { return }
+            self.livePhotoOn = enabled
+            output.isLivePhotoCaptureEnabled = enabled
+        }
+    }
+
+    func setPhotoStyle(_ style: PhotoStyle) {
+        sessionQueue.async { [weak self] in
+            self?.photoStyle = style
         }
     }
 
@@ -648,6 +666,15 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     private func makePhotoSettings(format: String, photoOutput: AVCapturePhotoOutput, dims: CMVideoDimensions?) -> AVCapturePhotoSettings {
+        let settings = basePhotoSettings(format: format, photoOutput: photoOutput, dims: dims)
+        if livePhotoOn, photoOutput.isLivePhotoCaptureEnabled {
+            let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("live-\(UUID().uuidString).mov")
+            settings.livePhotoMovieFileURL = url
+        }
+        return settings
+    }
+
+    private func basePhotoSettings(format: String, photoOutput: AVCapturePhotoOutput, dims: CMVideoDimensions?) -> AVCapturePhotoSettings {
         let codecTypes = photoOutput.availablePhotoCodecTypes
 
         if format == "JPEG", codecTypes.contains(.jpeg) {
@@ -803,6 +830,54 @@ final class CameraController: NSObject, ObservableObject {
         DispatchQueue.main.async { self.notice = message }
     }
 
+    private func applyPhotoStyle(_ style: PhotoStyle, to data: Data) -> Data {
+        guard style != .standard else { return data }
+        guard let input = CIImage(data: data) else { return data }
+        var output = input
+
+        switch style {
+        case .standard:
+            break
+        case .vivid:
+            if let f = CIFilter(name: "CIColorControls") {
+                f.setValue(input, forKey: kCIInputImageKey)
+                f.setValue(1.18, forKey: kCIInputSaturationKey)
+                f.setValue(1.05, forKey: kCIInputContrastKey)
+                if let img = f.outputImage { output = img }
+            }
+        case .warm:
+            if let f = CIFilter(name: "CITemperatureAndTint") {
+                f.setValue(input, forKey: kCIInputImageKey)
+                f.setValue(CIVector(x: 6800, y: 0), forKey: "inputNeutral")
+                f.setValue(CIVector(x: 5600, y: 0), forKey: "inputTargetNeutral")
+                if let img = f.outputImage { output = img }
+            }
+        case .cool:
+            if let f = CIFilter(name: "CITemperatureAndTint") {
+                f.setValue(input, forKey: kCIInputImageKey)
+                f.setValue(CIVector(x: 6800, y: 0), forKey: "inputNeutral")
+                f.setValue(CIVector(x: 8200, y: 0), forKey: "inputTargetNeutral")
+                if let img = f.outputImage { output = img }
+            }
+        case .dramatic:
+            if let f = CIFilter(name: "CIColorControls") {
+                f.setValue(input, forKey: kCIInputImageKey)
+                f.setValue(1.15, forKey: kCIInputContrastKey)
+                f.setValue(0.92, forKey: kCIInputSaturationKey)
+                if let img = f.outputImage { output = img }
+            }
+        case .mono:
+            if let f = CIFilter(name: "CIPhotoEffectNoir") {
+                f.setValue(input, forKey: kCIInputImageKey)
+                if let img = f.outputImage { output = img }
+            }
+        }
+
+        let context = CIContext(options: nil)
+        guard let cg = context.createCGImage(output, from: output.extent) else { return data }
+        return UIImage(cgImage: cg).jpegData(compressionQuality: 0.96) ?? data
+    }
+
     private func fileExtension(for data: Data) -> String {
         let bytes = [UInt8](data.prefix(12))
         if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xD8 {
@@ -847,9 +922,10 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             return
         }
 
-        let ext = fileExtension(for: data)
-        _ = CaptureStorage.save(data: data, fileExtension: ext)
-        let image = UIImage(data: data)
+        let finalData = applyPhotoStyle(photoStyle, to: data)
+        let ext = fileExtension(for: finalData)
+        _ = CaptureStorage.save(data: finalData, fileExtension: ext)
+        let image = UIImage(data: finalData)
         DispatchQueue.main.async { [weak self] in
             if let image = image {
                 self?.lastCapturedImage = image
@@ -860,7 +936,7 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
                 }
             }
         }
-        saveToPhotoLibrary(data: data)
+        saveToPhotoLibrary(data: finalData)
 
         sequenceCompleted += 1
         finishSequenceIfNeeded()

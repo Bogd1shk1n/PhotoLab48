@@ -10,6 +10,8 @@ struct CameraPreviewView: UIViewRepresentable {
     var onPinch: (Double) -> Void
     var onSwipeLeft: (() -> Void)? = nil
     var onSwipeRight: (() -> Void)? = nil
+    var onTapAt: ((CGPoint, CGPoint) -> Void)? = nil
+    var onLongPress: ((CGPoint) -> Void)? = nil
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
@@ -19,6 +21,8 @@ struct CameraPreviewView: UIViewRepresentable {
         view.onPinch = onPinch
         view.onSwipeLeft = onSwipeLeft
         view.onSwipeRight = onSwipeRight
+        view.onTapAt = onTapAt
+        view.onLongPress = onLongPress
         view.currentZoom = currentZoom
         view.updateRotation()
         return view
@@ -32,6 +36,8 @@ struct CameraPreviewView: UIViewRepresentable {
         uiView.onPinch = onPinch
         uiView.onSwipeLeft = onSwipeLeft
         uiView.onSwipeRight = onSwipeRight
+        uiView.onTapAt = onTapAt
+        uiView.onLongPress = onLongPress
         uiView.currentZoom = currentZoom
         uiView.updateRotation()
     }
@@ -49,6 +55,8 @@ struct CameraPreviewView: UIViewRepresentable {
         var onPinch: ((Double) -> Void)?
         var onSwipeLeft: (() -> Void)?
         var onSwipeRight: (() -> Void)?
+        var onTapAt: ((CGPoint, CGPoint) -> Void)?
+        var onLongPress: ((CGPoint) -> Void)?
         var currentZoom: Double = 1.0
 
         private var pinchStartZoom: Double = 1.0
@@ -85,6 +93,11 @@ struct CameraPreviewView: UIViewRepresentable {
             swipeRight.delegate = self
             addGestureRecognizer(swipeRight)
 
+            let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+            longPress.minimumPressDuration = 0.6
+            longPress.delegate = self
+            addGestureRecognizer(longPress)
+
             reticleLayer.strokeColor = UIColor(red: 1.0, green: 0.839, blue: 0.0, alpha: 1.0).cgColor
             reticleLayer.fillColor = UIColor.clear.cgColor
             reticleLayer.lineWidth = 1.5
@@ -108,6 +121,7 @@ struct CameraPreviewView: UIViewRepresentable {
             let point = recognizer.location(in: self)
             let devicePoint = previewLayer.captureDevicePointConverted(fromLayerPoint: point)
             onTap?(devicePoint)
+            onTapAt?(point, devicePoint)
 
             let size: CGFloat = 64
             let rect = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
@@ -122,6 +136,13 @@ struct CameraPreviewView: UIViewRepresentable {
             fade.isRemovedOnCompletion = true
             reticleLayer.add(fade, forKey: "fade")
             reticleLayer.opacity = 0
+        }
+
+        @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began else { return }
+            let point = recognizer.location(in: self)
+            let devicePoint = previewLayer.captureDevicePointConverted(fromLayerPoint: point)
+            onLongPress?(devicePoint)
         }
 
         @objc private func handleSwipe(_ recognizer: UISwipeGestureRecognizer) {

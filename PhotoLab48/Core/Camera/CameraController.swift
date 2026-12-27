@@ -5,6 +5,7 @@ import UIKit
 import Photos
 import CoreMedia
 import CoreImage
+import Vision
 
 struct SequenceShot {
     let flash: String
@@ -38,11 +39,25 @@ final class CameraController: NSObject, ObservableObject {
     private var sequenceCompleted = 0
     private var countdownTimer: Timer?
 
-    // Видеозапись и режимы iOS 18
-    private var movieOutput: AVCaptureMovieFileOutput?
+    // Фотографические режимы iOS 18 и обработка
     private var activeCameraMode: CameraMode = .photo
     private var aspectRatioSetting = "4:3"
-    private var recordingTimer: Timer?
+    private var portraitAperture: Double = 2.8
+
+    // Ночной режим (объединение нескольких кадров)
+    private var nightEnabled = true
+    private var nightActive = false
+    private var nightFrames: [Data] = []
+    private var nightRemaining = 0
+    private var nightFormat = "HEIC"
+
+    // Панорама (последовательный захват кадров и сшивка)
+    private var videoDataOutput: AVCaptureVideoDataOutput?
+    private let videoDataQueue = DispatchQueue(label: "com.photolab48.camera.videodata")
+    private var panoFrames: [CGImage] = []
+    private var panoCapturing = false
+    private var lastPanoSample: CFAbsoluteTime = 0
+    private let panoMaxFrames = 48
 
     @Published var isReady = false
     @Published var permissionDenied = false
@@ -55,13 +70,15 @@ final class CameraController: NSObject, ObservableObject {
     @Published var currentZoom: Double = 1.0
     @Published var manualValuesVersion = 0
     @Published var cameraMode: CameraMode = .photo
-    @Published var isRecording = false
-    @Published var recordingSeconds = 0
-    @Published var isTorchOn = false
+    @Published var isNightMode = false
+    @Published var isProcessing = false
+    @Published var isPanoramaCapturing = false
+    @Published var panoramaFrameCount = 0
+    @Published var isAELocked = false
+    @Published var isMacroOn = false
 
     deinit {
         countdownTimer?.invalidate()
-        recordingTimer?.invalidate()
     }
 
     // MARK: Lifecycle
@@ -158,10 +175,16 @@ final class CameraController: NSObject, ObservableObject {
             output.isAutoDeferredPhotoDeliveryEnabled = true
         }
 
-        let movie = AVCaptureMovieFileOutput()
-        if session.canAddOutput(movie) {
-            session.addOutput(movie)
-            movieOutput = movie
+        let videoData = AVCaptureVideoDataOutput()
+        videoData.alwaysDiscardsLateVideoFrames = true
+        videoData.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+        if session.canAddOutput(videoData) {
+            session.addOutput(videoData)
+            videoData.setSampleBufferDelegate(self, queue: videoDataQueue)
+            if let connection = videoData.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            }
+            videoDataOutput = videoData
         }
 
         if let dims = chooseDimensions(format: device.activeFormat, requested: requestedResolution) {
@@ -432,37 +455,22 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    // MARK: Режимы iOS 18, фонарик, соотношение сторон
+    // MARK: Режимы iOS 18 (только фото), соотношение сторон
 
     func setCameraMode(_ mode: CameraMode) {
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
-            if let movie = self.movieOutput, movie.isRecording {
-                movie.stopRecording()
-            }
             self.activeCameraMode = mode
             if let device = self.currentDevice {
                 self.prepareDevice(device)
             }
-            self.session.beginConfiguration()
-            let preset: AVCaptureSession.Preset
-            if mode == .sloMo {
-                preset = .hd1920x1080
-            } else if mode.isVideoLike {
-                preset = .high
-            } else {
-                preset = .photo
-            }
-            if self.session.canSetSessionPreset(preset) {
-                self.session.sessionPreset = preset
-            }
-            self.session.commitConfiguration()
-
-            if let device = self.currentDevice, mode == .sloMo {
-                self.configureSlowMotion(device)
+            if self.session.sessionPreset != .photo, self.session.canSetSessionPreset(.photo) {
+                self.session.beginConfiguration()
+                self.session.sessionPreset = .photo
+                self.session.commitConfiguration()
             }
             if let output = self.photoOutput {
-                output.isDepthDataDeliveryEnabled = (mode == .portrait) && output.isDepthDataDeliverySupported
+                output.isDepthDataDeliveryEnabled = false
             }
             self.applyAllSettingsLocked()
             DispatchQueue.main.async {
@@ -472,41 +480,373 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    private func configureSlowMotion(_ device: AVCaptureDevice) {
-        guard (try? device.lockForConfiguration()) != nil else { return }
-        defer { device.unlockForConfiguration() }
-        let format = device.formats.first { format in
-            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            guard dims.width == 1920, dims.height == 1080 else { return false }
-            return format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 120 }
-        } ?? device.formats.first { $0.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 120 } }
-        guard let target = format else { return }
-        device.activeFormat = target
-        if target.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 120 && 120 <= $0.maxFrameRate }) {
-            let duration = CMTime(value: 1, timescale: 120)
-            device.activeVideoMinFrameDuration = duration
-            device.activeVideoMaxFrameDuration = duration
-        }
-    }
-
-    func setTorch(_ on: Bool) {
-        sessionQueue.async { [weak self] in
-            guard let self = self, let device = self.currentDevice else { return }
-            guard device.hasTorch, device.isTorchModeSupported(on ? .on : .off) else { return }
-            guard (try? device.lockForConfiguration()) != nil else { return }
-            if on {
-                try? device.setTorchModeOn(level: AVCaptureDevice.maxAvailableTorchLevel)
-            } else {
-                device.torchMode = .off
-            }
-            device.unlockForConfiguration()
-            DispatchQueue.main.async { self.isTorchOn = on }
-        }
-    }
-
     func setAspectRatio(_ value: String) {
         sessionQueue.async { [weak self] in
             self?.aspectRatioSetting = value
+        }
+    }
+
+    // MARK: Ночной режим
+
+    func setNightModeEnabled(_ enabled: Bool) {
+        sessionQueue.async { [weak self] in
+            self?.nightEnabled = enabled
+        }
+    }
+
+    func updateNightDetection() {
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.currentDevice else { return }
+            let isPhotoMode = self.activeCameraMode == .photo
+            let dark = isPhotoMode && (device.iso >= 500 || device.exposureDuration.seconds >= 0.05)
+            DispatchQueue.main.async {
+                if self.isNightMode != dark { self.isNightMode = dark }
+            }
+        }
+    }
+
+    private func beginNightCapture(format: String) {
+        nightActive = true
+        nightFrames = []
+        nightFormat = format
+        nightRemaining = 3
+        if let device = currentDevice, (try? device.lockForConfiguration()) != nil {
+            let currentDuration = device.exposureDuration
+            let currentISO = device.iso
+            let activeFormat = device.activeFormat
+            var targetDuration = CMTimeMultiplyByFloat64(currentDuration, multiplier: 4.0)
+            if CMTimeCompare(targetDuration, activeFormat.maxExposureDuration) > 0 {
+                targetDuration = activeFormat.maxExposureDuration
+            }
+            let halfSecond = CMTime(value: 1, timescale: 2)
+            if CMTimeCompare(targetDuration, halfSecond) > 0 {
+                targetDuration = halfSecond
+            }
+            let currentSeconds = max(currentDuration.seconds, 0.0001)
+            let targetSeconds = max(targetDuration.seconds, 0.0001)
+            let targetISO = min(max(currentISO * Float(currentSeconds / targetSeconds), activeFormat.minISO), activeFormat.maxISO)
+            if device.isExposureModeSupported(.custom) {
+                device.setExposureModeCustom(duration: targetDuration, iso: targetISO, completionHandler: nil)
+            }
+            device.unlockForConfiguration()
+        }
+        DispatchQueue.main.async { self.isProcessing = true }
+        firePhoto(flash: "Выкл", format: format)
+    }
+
+    private func finishNightCapture(frames: [Data]) {
+        applyAllSettingsLocked()
+        if let merged = averageFrames(frames) {
+            let styled = applyPhotoStyle(photoStyle, to: merged)
+            let finalData = applyAspectCrop(aspectRatioSetting, to: styled)
+            let ext = fileExtension(for: finalData)
+            _ = CaptureStorage.save(data: finalData, fileExtension: ext)
+            if let image = UIImage(data: finalData) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.lastCapturedImage = image
+                    self.notice = "Ночной режим: объединено \(frames.count) кадра"
+                }
+            }
+            saveToPhotoLibrary(data: finalData)
+        } else {
+            notify("Не удалось объединить кадры ночного режима")
+        }
+        DispatchQueue.main.async { self.isProcessing = false }
+    }
+
+    private func averageFrames(_ frames: [Data]) -> Data? {
+        let images = frames.compactMap { UIImage(data: $0) }
+        guard let first = images.first else { return nil }
+        if images.count == 1 { return frames.first }
+        let size = first.size
+        guard size.width > 0, size.height > 0 else { return frames.first }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let merged = renderer.image { ctx in
+            let rect = CGRect(origin: .zero, size: size)
+            first.draw(in: rect)
+            for (index, image) in images.dropFirst().enumerated() {
+                ctx.cgContext.setAlpha(CGFloat(1.0) / CGFloat(index + 2))
+                image.draw(in: rect)
+                ctx.cgContext.setAlpha(1.0)
+            }
+        }
+        return merged.jpegData(compressionQuality: 0.95)
+    }
+
+    // MARK: Портрет, экспозиция, AE/AF Lock, макро, серия
+
+    func setPortraitAperture(_ value: Double) {
+        sessionQueue.async { [weak self] in
+            self?.portraitAperture = value
+        }
+    }
+
+    func setExposureBias(_ value: Float) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.exposureBias = value
+            self.applyAllSettingsLocked()
+            DispatchQueue.main.async { self.manualValuesVersion += 1 }
+        }
+    }
+
+    func lockFocusAndExposure(at point: CGPoint) {
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.currentDevice else { return }
+            guard (try? device.lockForConfiguration()) != nil else { return }
+            defer { device.unlockForConfiguration() }
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = point
+                if device.isFocusModeSupported(.autoFocus) { device.focusMode = .autoFocus }
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = point
+            }
+            if self.manualISO == nil && self.manualShutter == nil && device.isExposureModeSupported(.autoExpose) {
+                device.exposureMode = .autoExpose
+            }
+            DispatchQueue.main.async { self.isAELocked = true }
+        }
+    }
+
+    func unlockFocusAndExposure() {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            DispatchQueue.main.async { self.isAELocked = false }
+            self.applyAllSettingsLocked()
+        }
+    }
+
+    func setMacro(_ enabled: Bool) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                self.isMacroOn = enabled
+                self.currentZoom = enabled ? 0.5 : 1.0
+            }
+            guard self.position == .back else { return }
+            if enabled {
+                self.switchLensTo(.ultraWide, with: 0.5)
+            } else {
+                self.switchLensTo(.wide, with: 1.0)
+            }
+        }
+    }
+
+    func startBurst(count: Int, flash: String, format: String) {
+        let shots = Array(repeating: SequenceShot(flash: flash, format: format, evBias: 0), count: count)
+        captureSequence(shots)
+    }
+
+    private func applyPortraitBlur(to data: Data) -> Data {
+        guard let uiImage = UIImage(data: data), let cgImage = uiImage.cgImage else { return data }
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        let orientation = cgOrientation(from: uiImage.imageOrientation)
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return data
+        }
+        guard let observation = request.results?.first, !observation.allInstances.isEmpty else { return data }
+        guard let maskBuffer = try? observation.generateScaledMaskForImage(forInstances: observation.allInstances, from: handler) else { return data }
+        let source = CIImage(cgImage: cgImage)
+        let mask = CIImage(cvPixelBuffer: maskBuffer)
+        guard mask.extent.width > 0 else { return data }
+        let inverted = mask.applyingFilter("CIColorInvert").cropped(to: source.extent)
+        let aperture = CGFloat(portraitAperture)
+        let radius = max(3.0, 4.0 + 36.0 / max(aperture, 1.2))
+        let blurred = source.clampedToExtent().applyingFilter("CIMaskedVariableBlur", parameters: [
+            kCIInputRadiusKey: radius,
+            "inputMask": inverted
+        ]).cropped(to: source.extent)
+        let context = CIContext(options: nil)
+        guard let output = context.createCGImage(blurred, from: source.extent) else { return data }
+        return UIImage(cgImage: output).jpegData(compressionQuality: 0.95) ?? data
+    }
+
+    private func cgOrientation(from orientation: UIImage.Orientation) -> CGImagePropertyOrientation {
+        switch orientation {
+        case .up: return .up
+        case .upMirrored: return .upMirrored
+        case .down: return .down
+        case .downMirrored: return .downMirrored
+        case .left: return .left
+        case .leftMirrored: return .leftMirrored
+        case .right: return .right
+        case .rightMirrored: return .rightMirrored
+        @unknown default: return .up
+        }
+    }
+
+    // MARK: Панорама
+
+    func togglePanorama() {
+        if isPanoramaCapturing {
+            stopPanorama()
+        } else {
+            startPanorama()
+        }
+    }
+
+    private func startPanorama() {
+        sessionQueue.async { [weak self] in
+            guard let self = self, self.session.isRunning else { return }
+            self.videoDataQueue.async {
+                self.panoFrames.removeAll()
+                self.lastPanoSample = 0
+                self.panoCapturing = true
+                DispatchQueue.main.async {
+                    self.isPanoramaCapturing = true
+                    self.panoramaFrameCount = 0
+                }
+            }
+        }
+    }
+
+    private func stopPanorama() {
+        videoDataQueue.async { [weak self] in
+            self?.finishPanoramaOnVideoQueue()
+        }
+    }
+
+    private func finishPanoramaOnVideoQueue() {
+        if !panoCapturing && panoFrames.isEmpty { return }
+        panoCapturing = false
+        let frames = panoFrames
+        panoFrames.removeAll()
+        DispatchQueue.main.async {
+            self.isPanoramaCapturing = false
+            self.isProcessing = true
+        }
+        guard !frames.isEmpty else {
+            DispatchQueue.main.async { self.isProcessing = false }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let result = self.stitchPanorama(frames: frames)
+            DispatchQueue.main.async {
+                self.isProcessing = false
+                if let image = result, let data = image.jpegData(compressionQuality: 0.95) {
+                    _ = CaptureStorage.save(data: data, fileExtension: "jpg")
+                    self.lastCapturedImage = image
+                    self.notice = "Панорама: \(frames.count) кадров"
+                    self.saveToPhotoLibrary(data: data)
+                } else {
+                    self.notice = "Панорама не удалась"
+                }
+            }
+        }
+    }
+
+    private func capturePanoramaFrame(_ sampleBuffer: CMSampleBuffer) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastPanoSample < 0.18 { return }
+        lastPanoSample = now
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let ci = CIImage(cvPixelBuffer: pixelBuffer)
+        let height = ci.extent.height
+        guard height > 0 else { return }
+        let scale = 480.0 / height
+        let scaled = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let context = CIContext(options: nil)
+        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return }
+        panoFrames.append(cg)
+        let count = panoFrames.count
+        DispatchQueue.main.async { self.panoramaFrameCount = count }
+        if count >= panoMaxFrames {
+            finishPanoramaOnVideoQueue()
+        }
+    }
+
+    private func grayscaleBytes(_ image: CGImage, width w: Int, height h: Int) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: w * h)
+        let space = CGColorSpaceCreateDeviceGray()
+        bytes.withUnsafeMutableBytes { buffer in
+            if let context = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: space, bitmapInfo: CGImageAlphaInfo.none.rawValue) {
+                context.interpolationQuality = .low
+                context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+        }
+        return bytes
+    }
+
+    private func bestShift(prev: [UInt8], cur: [UInt8], w: Int, h: Int) -> Int? {
+        let minOverlap = max(24, w / 5)
+        let maxShift = w - minOverlap
+        guard maxShift > 4 else { return nil }
+        var bestShiftValue = -1
+        var bestScore = Double.greatestFiniteMagnitude
+        var shift = 4
+        while shift <= maxShift {
+            var diff = 0
+            var count = 0
+            var x = shift
+            while x < w {
+                let cx = x - shift
+                var y = 0
+                while y < h {
+                    diff += abs(Int(prev[y * w + x]) - Int(cur[y * w + cx]))
+                    count += 1
+                    y += 6
+                }
+                x += 3
+            }
+            if count > 0 {
+                let score = Double(diff) / Double(count)
+                if score < bestScore {
+                    bestScore = score
+                    bestShiftValue = shift
+                }
+            }
+            shift += 2
+        }
+        guard bestShiftValue > 0, bestScore < 45 else { return nil }
+        return bestShiftValue
+    }
+
+    private func stitchPanorama(frames: [CGImage]) -> UIImage? {
+        guard let first = frames.first else { return nil }
+        let fw = first.width
+        let fh = first.height
+        guard fw > 0, fh > 0 else { return nil }
+
+        let sampleW = 240
+        let sampleH = max(1, Int(Double(fh) * Double(sampleW) / Double(fw)))
+        var prevGray = grayscaleBytes(first, width: sampleW, height: sampleH)
+        var placed: [(CGImage, Int)] = [(first, 0)]
+        var totalWidth = fw
+        let maxPanoramaWidth = 7000
+
+        for frame in frames.dropFirst() {
+            let curGray = grayscaleBytes(frame, width: sampleW, height: sampleH)
+            guard let shift = bestShift(prev: prevGray, cur: curGray, w: sampleW, h: sampleH) else {
+                prevGray = curGray
+                continue
+            }
+            let fullShift = Int(Double(shift) * Double(fw) / Double(sampleW))
+            guard fullShift > 0 else { continue }
+            if totalWidth + fullShift > maxPanoramaWidth { break }
+            let nextX = (placed.last?.1 ?? 0) + fullShift
+            placed.append((frame, nextX))
+            totalWidth += fullShift
+            prevGray = curGray
+        }
+        if placed.count < 2 { return UIImage(cgImage: first) }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: totalWidth, height: fh), format: format)
+        return renderer.image { _ in
+            for (frame, x) in placed {
+                UIImage(cgImage: frame).draw(in: CGRect(x: x, y: 0, width: fw, height: fh))
+            }
         }
     }
 
@@ -728,7 +1068,7 @@ final class CameraController: NSObject, ObservableObject {
     private func captureNow(flash: String, format: String) {
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
-            guard self.session.isRunning, let photoOutput = self.photoOutput else {
+            guard self.session.isRunning, self.photoOutput != nil else {
                 self.notify("Камера ещё запускается…")
                 if self.sequenceTotal > 1 {
                     self.sequenceCompleted += 1
@@ -737,26 +1077,36 @@ final class CameraController: NSObject, ObservableObject {
                 return
             }
 
-            let dims = self.currentPhotoDimensions()
-            let settings = self.makePhotoSettings(format: format, photoOutput: photoOutput, dims: dims)
+            if self.activeCameraMode == .photo, self.nightEnabled, self.isNightMode, !self.nightActive,
+               self.manualISO == nil, self.manualShutter == nil, self.sequenceTotal <= 1 {
+                self.beginNightCapture(format: format)
+                return
+            }
+            self.firePhoto(flash: flash, format: format)
+        }
+    }
 
-            let flashMode: AVCaptureDevice.FlashMode
-            switch flash {
-            case "Вкл":
-                flashMode = .on
-            case "Выкл":
-                flashMode = .off
-            default:
-                flashMode = .auto
-            }
-            if let device = self.currentDevice, device.hasFlash, photoOutput.supportedFlashModes.contains(flashMode) {
-                settings.flashMode = flashMode
-            }
+    private func firePhoto(flash: String, format: String) {
+        guard let photoOutput = self.photoOutput else { return }
+        let dims = currentPhotoDimensions()
+        let settings = makePhotoSettings(format: format, photoOutput: photoOutput, dims: dims)
 
-            photoOutput.capturePhoto(with: settings, delegate: self)
-            DispatchQueue.main.async {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
+        let flashMode: AVCaptureDevice.FlashMode
+        switch flash {
+        case "Вкл":
+            flashMode = .on
+        case "Выкл":
+            flashMode = .off
+        default:
+            flashMode = .auto
+        }
+        if let device = currentDevice, device.hasFlash, photoOutput.supportedFlashModes.contains(flashMode) {
+            settings.flashMode = flashMode
+        }
+
+        photoOutput.capturePhoto(with: settings, delegate: self)
+        DispatchQueue.main.async {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
     }
 
@@ -918,6 +1268,7 @@ final class CameraController: NSObject, ObservableObject {
                     device.exposureMode = .continuousAutoExposure
                 }
             }
+            DispatchQueue.main.async { self.isAELocked = false }
         }
     }
 
@@ -1022,79 +1373,21 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    // MARK: Видеозапись
-
-    func toggleRecording() {
-        sessionQueue.async { [weak self] in
-            guard let self = self else { return }
-            guard let movie = self.movieOutput else {
-                self.notify("Видеозапись недоступна")
-                return
-            }
-            if movie.isRecording {
-                movie.stopRecording()
-                return
-            }
-            guard self.session.isRunning else {
-                self.notify("Камера ещё запускается…")
-                return
-            }
-            if let connection = movie.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
-            }
-            let url = URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("pl48-video-\(UUID().uuidString).mov")
-            movie.startRecording(to: url, recordingDelegate: self)
-            DispatchQueue.main.async {
-                self.isRecording = true
-                self.recordingSeconds = 0
-                self.startRecordingTimer()
-            }
-        }
-    }
-
-    private func startRecordingTimer() {
-        recordingTimer?.invalidate()
-        recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            self.recordingSeconds += 1
-        }
-    }
-
-    private func finishRecordingSuccessfully(error: Error?) -> Bool {
-        if error == nil { return true }
-        let nsError = error as NSError?
-        return (nsError?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) ?? false
-    }
-
-    private func saveVideoToPhotoLibrary(url: URL) {
-        let asset = AVURLAsset(url: url)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        if let cgImage = try? generator.copyCGImage(at: .zero, actualTime: nil) {
-            let image = UIImage(cgImage: cgImage)
-            DispatchQueue.main.async { [weak self] in
-                self?.lastCapturedImage = image
-            }
-        }
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-            guard status == .authorized || status == .limited else {
-                try? FileManager.default.removeItem(at: url)
-                return
-            }
-            PHPhotoLibrary.shared().performChanges({
-                let request = PHAssetCreationRequest.forAsset()
-                request.addResource(with: .video, fileURL: url, options: nil)
-            }, completionHandler: { _, _ in
-                try? FileManager.default.removeItem(at: url)
-            })
-        }
-    }
 }
 
 extension CameraController: AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         if let error = error {
+            if nightActive {
+                nightActive = false
+                nightFrames = []
+                nightRemaining = 0
+                sessionQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    self.applyAllSettingsLocked()
+                    DispatchQueue.main.async { self.isProcessing = false }
+                }
+            }
             notify("Ошибка съёмки: \(error.localizedDescription)")
             sequenceCompleted += 1
             finishSequenceIfNeeded()
@@ -1108,8 +1401,28 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             return
         }
 
+        if nightActive {
+            nightFrames.append(data)
+            nightRemaining -= 1
+            if nightRemaining > 0 {
+                sessionQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    self.firePhoto(flash: "Выкл", format: self.nightFormat)
+                }
+            } else {
+                let frames = nightFrames
+                nightActive = false
+                nightFrames = []
+                sessionQueue.async { [weak self] in
+                    self?.finishNightCapture(frames: frames)
+                }
+            }
+            return
+        }
+
         let styledData = applyPhotoStyle(photoStyle, to: data)
-        let finalData = applyAspectCrop(aspectRatioSetting, to: styledData)
+        let portraitData = (activeCameraMode == .portrait) ? applyPortraitBlur(to: styledData) : styledData
+        let finalData = applyAspectCrop(aspectRatioSetting, to: portraitData)
         let ext = fileExtension(for: finalData)
         _ = CaptureStorage.save(data: finalData, fileExtension: ext)
         let image = UIImage(data: finalData)
@@ -1155,21 +1468,9 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
     }
 }
 
-extension CameraController: AVCaptureFileOutputRecordingDelegate {
-    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
-        DispatchQueue.main.async { [weak self] in
-            self?.recordingTimer?.invalidate()
-            self?.recordingTimer = nil
-            self?.isRecording = false
-            self?.recordingSeconds = 0
-        }
-        if finishRecordingSuccessfully(error: error) {
-            saveVideoToPhotoLibrary(url: outputFileURL)
-        } else {
-            if let error = error {
-                notify("Ошибка видеозаписи: \(error.localizedDescription)")
-            }
-            try? FileManager.default.removeItem(at: outputFileURL)
-        }
+extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard panoCapturing else { return }
+        capturePanoramaFrame(sampleBuffer)
     }
 }

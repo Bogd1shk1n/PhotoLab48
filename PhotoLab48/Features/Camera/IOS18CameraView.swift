@@ -1,10 +1,12 @@
 import SwiftUI
 import AVFoundation
 import UIKit
+import Combine
+import CoreMotion
 
-/// Инструменты панели, раскрываемой шевроном (iOS 18).
+/// Инструменты панели, раскрываемой шевроном (фотографическая часть iOS 18 + ручные возможности Photo Lab 48).
 private enum ToolKind: String, CaseIterable, Identifiable {
-    case flash, live, timer, styles, aspect, format, resolution, manual, grid
+    case flash, live, timer, styles, aspect, format, resolution, aperture, manual, grid, level
 
     var id: String { rawValue }
 
@@ -17,8 +19,10 @@ private enum ToolKind: String, CaseIterable, Identifiable {
         case .aspect: return "Соотнош."
         case .format: return "Формат"
         case .resolution: return "Разрешение"
+        case .aperture: return "Диафрагма"
         case .manual: return "Ручные"
         case .grid: return "Сетка"
+        case .level: return "Уровень"
         }
     }
 
@@ -31,8 +35,10 @@ private enum ToolKind: String, CaseIterable, Identifiable {
         case .aspect: return "aspectratio"
         case .format: return "photo"
         case .resolution: return "square.stack.3d.up"
+        case .aperture: return "camera.aperture"
         case .manual: return "slider.horizontal.3"
         case .grid: return "square.grid.3x3"
+        case .level: return "gyroscope"
         }
     }
 }
@@ -43,9 +49,76 @@ private struct ToolItem: Identifiable {
     var id: String { kind.rawValue }
 }
 
-/// Реконструкция интерфейса камеры iOS 18 (iPhone 15 Pro Max).
+/// Уровень горизонта (CoreMotion).
+final class LevelMonitor: ObservableObject {
+    @Published var roll: Double = 0
+    private let manager = CMMotionManager()
+
+    func start() {
+        guard manager.isDeviceMotionAvailable else { return }
+        manager.deviceMotionUpdateInterval = 1.0 / 30.0
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
+            guard let data = data else { return }
+            self?.roll = data.attitude.roll * 180.0 / .pi
+        }
+    }
+
+    func stop() {
+        manager.stopDeviceMotionUpdates()
+    }
+}
+
+/// Вертикальная шкала экспозиции, появляющаяся после тапа по кадру (как в iOS 18).
+private struct ExposureSlider: View {
+    @Binding var value: Double
+    var onChange: (Double) -> Void
+    @State private var startValue: Double?
+
+    var body: some View {
+        ZStack {
+            Capsule()
+                .fill(Color.black.opacity(0.5))
+                .frame(width: 30, height: 130)
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(PLStyle.cameraYellow)
+                .offset(y: CGFloat(-value / 2.0 * 50.0))
+        }
+        .frame(width: 44, height: 130)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { gesture in
+                    if startValue == nil { startValue = value }
+                    let delta = -Double(gesture.translation.height) / 50.0 * 2.0
+                    let newValue = min(max((startValue ?? 0) + delta, -2.0), 2.0)
+                    value = newValue
+                    onChange(newValue)
+                }
+                .onEnded { _ in startValue = nil }
+        )
+    }
+}
+
+/// Линия уровня горизонта.
+private struct LevelLine: View {
+    let roll: Double
+
+    var body: some View {
+        let leveled = abs(roll) < 1.5
+        return Capsule()
+            .fill(leveled ? PLStyle.cameraYellow : Color.white.opacity(0.75))
+            .frame(width: 120, height: 2)
+            .rotationEffect(.degrees(roll))
+            .animation(.easeOut(duration: 0.1), value: leveled)
+            .allowsHitTesting(false)
+    }
+}
+
+/// Реконструкция фотографической части камеры iOS 18 (iPhone 15 Pro Max). Видеофункции исключены.
 struct IOS18CameraView: View {
     @StateObject private var camera = CameraController()
+    @StateObject private var level = LevelMonitor()
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var mode: CameraMode = .photo
@@ -59,73 +132,130 @@ struct IOS18CameraView: View {
     @State private var showTray = false
     @State private var activeTool: ToolKind?
     @State private var gridOn = false
+    @State private var levelOn = false
+    @State private var nightEnabled = true
+    @State private var aperture: Double = 2.8
     @State private var showGallery = false
     @State private var manualValues: [String: String] = [:]
     @State private var noticeText: String?
+    @State private var exposureAnchor: CGPoint?
+    @State private var exposureValue: Double = 0
 
     private let flashOptions = ["Авто", "Вкл", "Выкл"]
     private let timerOptions = ["Выкл", "3 с", "5 с", "10 с"]
     private let aspectOptions = ["4:3", "1:1", "16:9"]
     private let formatOptions = ["HEIC", "JPEG", "ProRAW", "RAW+HEIC"]
     private let resolutionOptions = ["12 Мп", "24 Мп", "48 Мп"]
+    private let apertureOptions = ["1.4", "2.0", "2.8", "4.0", "5.6", "8.0", "11.0", "16.0"]
+
+    private let environmentTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        GeometryReader { geo in
+            ZStack {
+                Color.black.ignoresSafeArea()
 
-            CameraPreviewView(
-                session: camera.session,
-                currentZoom: camera.currentZoom,
-                onTap: { point in camera.focus(at: point) },
-                onPinch: { value in camera.setZoom(value) },
-                onSwipeLeft: { shiftMode(by: 1) },
-                onSwipeRight: { shiftMode(by: -1) }
-            )
-            .ignoresSafeArea()
+                CameraPreviewView(
+                    session: camera.session,
+                    currentZoom: camera.currentZoom,
+                    onTap: { point in camera.focus(at: point) },
+                    onPinch: { value in userZoom(value) },
+                    onSwipeLeft: { shiftMode(by: 1) },
+                    onSwipeRight: { shiftMode(by: -1) },
+                    onTapAt: { viewPoint, _ in showExposureSlider(at: viewPoint) },
+                    onLongPress: { point in longPressed(at: point) }
+                )
+                .ignoresSafeArea()
 
-            if gridOn {
-                gridOverlay
-            }
-
-            VStack(spacing: 0) {
-                topBar
-                Spacer(minLength: 0)
-                if showTray && activeTool == nil {
-                    trayPanel
+                if gridOn {
+                    gridOverlay
                 }
-                activeToolPanel
-                zoomRow
-                modeStrip
-                shutterRow
-            }
 
-            if let value = camera.countdown {
-                Text("\(value)")
-                    .font(.system(size: 72, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .shadow(radius: 8)
-            }
+                if levelOn {
+                    LevelLine(roll: level.roll)
+                }
 
-            if let message = noticeText {
-                VStack {
-                    Spacer()
-                    Text(message)
-                        .font(.system(size: 13, weight: .medium))
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer(minLength: 0)
+                    if showTray && activeTool == nil {
+                        trayPanel
+                    }
+                    activeToolPanel
+                    if mode == .pano {
+                        panoGuide
+                    } else {
+                        zoomRow
+                    }
+                    modeStrip
+                    shutterRow
+                }
+
+                if let value = camera.countdown {
+                    Text("\(value)")
+                        .font(.system(size: 72, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.black.opacity(0.7)))
-                        .padding(.bottom, 240)
+                        .shadow(radius: 8)
                 }
-                .transition(.opacity)
-                .allowsHitTesting(false)
-            }
 
-            if camera.permissionDenied {
-                blockingView(title: "Нет доступа к камере", message: "Разрешите доступ в Настройках → Photo Lab 48 → Камера.")
-            }
-            if camera.noCamera {
-                blockingView(title: "Камера недоступна", message: "Не удалось найти ни один модуль камеры.")
+                if camera.isAELocked {
+                    VStack {
+                        Text("AE/AF Lock")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(PLStyle.cameraYellow)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.black.opacity(0.5)))
+                        Spacer()
+                    }
+                    .padding(.top, 108)
+                    .allowsHitTesting(false)
+                }
+
+                if let anchor = exposureAnchor {
+                    ExposureSlider(value: $exposureValue) { newValue in
+                        camera.setExposureBias(Float(newValue))
+                    }
+                    .position(
+                        x: min(max(anchor.x + 54, 34), geo.size.width - 34),
+                        y: min(max(anchor.y, 150), geo.size.height - 300)
+                    )
+                    .transition(.opacity)
+                }
+
+                if camera.isProcessing {
+                    VStack(spacing: 8) {
+                        ProgressView()
+                            .tint(.white)
+                        Text("Обработка…")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.6)))
+                }
+
+                if let message = noticeText {
+                    VStack {
+                        Spacer()
+                        Text(message)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.black.opacity(0.7)))
+                            .padding(.bottom, 240)
+                    }
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                }
+
+                if camera.permissionDenied {
+                    blockingView(title: "Нет доступа к камере", message: "Разрешите доступ в Настройках → Photo Lab 48 → Камера.")
+                }
+                if camera.noCamera {
+                    blockingView(title: "Камера недоступна", message: "Не удалось найти ни один модуль камеры.")
+                }
             }
         }
         .background(Color.black)
@@ -133,9 +263,17 @@ struct IOS18CameraView: View {
         .onAppear {
             camera.start()
             camera.setResolution(resolution)
+            camera.setPortraitAperture(aperture)
+            camera.setNightModeEnabled(nightEnabled)
             manualValues = camera.latestManualValues()
         }
-        .onDisappear { camera.pause() }
+        .onDisappear {
+            camera.pause()
+            level.stop()
+        }
+        .onReceive(environmentTimer) { _ in
+            camera.updateNightDetection()
+        }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 camera.resume()
@@ -159,7 +297,7 @@ struct IOS18CameraView: View {
 
     private var topBar: some View {
         ZStack {
-            HStack {
+            HStack(spacing: 10) {
                 Button(action: flashTapped) {
                     Image(systemName: flashSymbol)
                         .font(.system(size: 17, weight: .semibold))
@@ -172,14 +310,43 @@ struct IOS18CameraView: View {
                     LongPressGesture(minimumDuration: 0.4).onEnded { _ in
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showTray = false
-                            if mode.isVideoLike {
-                                activeTool = nil
-                            } else {
-                                activeTool = (activeTool == .flash) ? nil : .flash
-                            }
+                            activeTool = (activeTool == .flash) ? nil : .flash
                         }
                     }
                 )
+
+                if mode == .photo && camera.isNightMode {
+                    Button {
+                        nightEnabled.toggle()
+                        camera.setNightModeEnabled(nightEnabled)
+                    } label: {
+                        Image(systemName: "moon.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(nightEnabled ? PLStyle.cameraYellow : Color.white.opacity(0.6))
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.black.opacity(0.45)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Ночной режим")
+                }
+
+                if mode == .portrait {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showTray = false
+                            activeTool = (activeTool == .aperture) ? nil : .aperture
+                        }
+                    } label: {
+                        Text("ƒ \(apertureString(aperture))")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(activeTool == .aperture ? Color.black : Color.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 40)
+                            .background(Capsule().fill(activeTool == .aperture ? PLStyle.cameraYellow : Color.black.opacity(0.45)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Диафрагма")
+                }
 
                 Spacer()
 
@@ -191,49 +358,32 @@ struct IOS18CameraView: View {
                         .background(Circle().fill(Color.black.opacity(0.45)))
                 }
                 .buttonStyle(.plain)
-                .disabled(mode.isVideoLike)
-                .opacity(mode.isVideoLike ? 0.35 : 1)
+                .disabled(mode != .photo)
+                .opacity(mode == .photo ? 1 : 0.35)
             }
 
-            if camera.isRecording {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 9, height: 9)
-                    Text(recordingTime(camera.recordingSeconds))
-                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color.red)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(Color.black.opacity(0.6)))
-            } else {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showTray.toggle()
-                        if showTray {
-                            activeTool = nil
-                        }
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showTray.toggle()
+                    if showTray {
+                        activeTool = nil
                     }
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color.black.opacity(0.45)))
-                        .rotationEffect(.degrees(showTray ? 180 : 0))
                 }
-                .buttonStyle(.plain)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Color.black.opacity(0.45)))
+                    .rotationEffect(.degrees(showTray ? 180 : 0))
             }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
     }
 
     private var flashSymbol: String {
-        if mode.isVideoLike {
-            return camera.isTorchOn ? "flashlight.on.fill" : "flashlight.off.fill"
-        }
         switch flashMode {
         case "Вкл":
             return "bolt.fill"
@@ -245,34 +395,47 @@ struct IOS18CameraView: View {
     }
 
     private var flashTint: Color {
-        if mode.isVideoLike {
-            return camera.isTorchOn ? PLStyle.cameraYellow : Color.white
-        }
-        return flashMode == "Вкл" ? PLStyle.cameraYellow : Color.white
+        flashMode == "Вкл" ? PLStyle.cameraYellow : Color.white
     }
 
     private func flashTapped() {
-        if mode.isVideoLike {
-            camera.setTorch(!camera.isTorchOn)
-            return
-        }
         guard let index = flashOptions.firstIndex(of: flashMode) else { return }
         flashMode = flashOptions[(index + 1) % flashOptions.count]
     }
 
     private func toggleLive() {
+        guard mode == .photo else { return }
         livePhoto.toggle()
         camera.setLivePhoto(livePhoto)
     }
 
-    // MARK: Зум
+    // MARK: Зум и макро
 
     private var zoomRow: some View {
         let presets = camera.isFrontCamera ? ZoomPreset.frontPresets : ZoomPreset.backPresets
-        return HStack(spacing: 6) {
-            ForEach(presets) { preset in
-                zoomButton(preset)
+        return ZStack {
+            HStack(spacing: 6) {
+                ForEach(presets) { preset in
+                    zoomButton(preset)
+                }
             }
+            HStack {
+                if mode == .photo && !camera.isFrontCamera {
+                    Button {
+                        camera.setMacro(!camera.isMacroOn)
+                    } label: {
+                        Image(systemName: "camera.macro")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(camera.isMacroOn ? Color.black : Color.white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(camera.isMacroOn ? PLStyle.cameraYellow : Color.black.opacity(0.45)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Макро")
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 22)
         }
         .padding(.bottom, 10)
     }
@@ -280,7 +443,7 @@ struct IOS18CameraView: View {
     private func zoomButton(_ preset: ZoomPreset) -> some View {
         let selected = abs(camera.currentZoom - preset.value) < 0.08
         return Button {
-            camera.setZoom(preset.value)
+            userZoom(preset.value)
         } label: {
             Text(preset.label)
                 .font(.system(size: 13, weight: .semibold))
@@ -290,6 +453,13 @@ struct IOS18CameraView: View {
                 .background(Capsule().fill(Color.black.opacity(0.45)))
         }
         .buttonStyle(.plain)
+    }
+
+    private func userZoom(_ value: Double) {
+        if camera.isMacroOn && (value > 0.55 || abs(value - 0.5) > 0.05) {
+            camera.setMacro(false)
+        }
+        camera.setZoom(value)
     }
 
     // MARK: Лента режимов
@@ -319,6 +489,23 @@ struct IOS18CameraView: View {
                 }
             }
         }
+    }
+
+    // MARK: Гида по панораме
+
+    private var panoGuide: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "arrow.right")
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(.white)
+            Text(camera.isPanoramaCapturing ? "Двигайте телефон вправо · кадров: \(camera.panoramaFrameCount)" : "Двигайте телефон вправо")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Capsule().fill(Color.black.opacity(0.55)))
+        .padding(.bottom, 12)
     }
 
     // MARK: Нижний ряд (миниатюра, спуск, переключатель камер)
@@ -380,45 +567,46 @@ struct IOS18CameraView: View {
     }
 
     private var shutterButton: some View {
-        Button(action: shutterTapped) {
-            ZStack {
+        ZStack {
+            Circle()
+                .stroke(Color.white, lineWidth: 4)
+                .frame(width: 72, height: 72)
+            if mode == .pano && camera.isPanoramaCapturing {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: 26, height: 26)
+            } else {
                 Circle()
-                    .stroke(Color.white, lineWidth: 4)
-                    .frame(width: 72, height: 72)
-                if mode.isVideoLike {
-                    if camera.isRecording {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.red)
-                            .frame(width: 28, height: 28)
-                    } else {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: 56, height: 56)
-                    }
-                } else {
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 58, height: 58)
-                }
+                    .fill(Color.white)
+                    .frame(width: 58, height: 58)
             }
         }
-        .buttonStyle(PLShutterButtonStyle())
+        .frame(width: 84, height: 84)
+        .contentShape(Circle())
+        .onTapGesture { shutterTapped() }
+        .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 40, perform: { burstTapped() })
+        .opacity(camera.isProcessing ? 0.5 : 1)
+        .accessibilityLabel("Спуск")
     }
 
     // MARK: Панель инструментов (шеврон)
 
     private var toolItems: [ToolItem] {
-        [
-            ToolItem(kind: .flash, active: flashMode != "Выкл"),
-            ToolItem(kind: .live, active: livePhoto),
-            ToolItem(kind: .timer, active: timerMode != "Выкл"),
-            ToolItem(kind: .styles, active: photoStyle != .standard),
-            ToolItem(kind: .aspect, active: aspect != "4:3"),
-            ToolItem(kind: .format, active: format != "HEIC"),
-            ToolItem(kind: .resolution, active: resolution != "24 Мп"),
-            ToolItem(kind: .manual, active: camera.currentManualIsStored() || manualIsCustom),
-            ToolItem(kind: .grid, active: gridOn)
-        ]
+        var items: [ToolItem] = []
+        items.append(ToolItem(kind: .flash, active: flashMode != "Выкл"))
+        items.append(ToolItem(kind: .live, active: livePhoto))
+        items.append(ToolItem(kind: .timer, active: timerMode != "Выкл"))
+        items.append(ToolItem(kind: .styles, active: photoStyle != .standard))
+        items.append(ToolItem(kind: .aspect, active: aspect != "4:3"))
+        items.append(ToolItem(kind: .format, active: format != "HEIC"))
+        items.append(ToolItem(kind: .resolution, active: resolution != "24 Мп"))
+        if mode == .portrait {
+            items.append(ToolItem(kind: .aperture, active: aperture != 2.8))
+        }
+        items.append(ToolItem(kind: .manual, active: camera.currentManualIsStored() || manualIsCustom))
+        items.append(ToolItem(kind: .grid, active: gridOn))
+        items.append(ToolItem(kind: .level, active: levelOn))
+        return items
     }
 
     private var manualIsCustom: Bool {
@@ -473,6 +661,13 @@ struct IOS18CameraView: View {
                 toggleLive()
             case .grid:
                 gridOn.toggle()
+            case .level:
+                levelOn.toggle()
+                if levelOn {
+                    level.start()
+                } else {
+                    level.stop()
+                }
             default:
                 activeTool = (activeTool == kind) ? nil : kind
             }
@@ -510,9 +705,16 @@ struct IOS18CameraView: View {
                     resolution = value
                     camera.setResolution(value)
                 }
+            case .aperture:
+                chipsPanel(title: "Диафрагма", options: apertureOptions, selection: apertureString(aperture)) { value in
+                    if let numeric = Double(value) {
+                        aperture = numeric
+                        camera.setPortraitAperture(numeric)
+                    }
+                }
             case .manual:
                 manualPanel
-            case .live, .grid:
+            case .live, .grid, .level:
                 EmptyView()
             }
         }
@@ -657,10 +859,8 @@ struct IOS18CameraView: View {
         .padding(30)
     }
 
-    private func recordingTime(_ seconds: Int) -> String {
-        let minutes = seconds / 60
-        let secs = seconds % 60
-        return String(format: "%02d:%02d", minutes, secs)
+    private func apertureString(_ value: Double) -> String {
+        String(format: "%.1f", value)
     }
 
     private func showNotice(_ text: String) {
@@ -672,8 +872,28 @@ struct IOS18CameraView: View {
         }
     }
 
+    private func showExposureSlider(at point: CGPoint) {
+        withAnimation(.easeInOut(duration: 0.15)) {
+            exposureAnchor = point
+        }
+        let anchor = point
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
+            if exposureAnchor == anchor {
+                withAnimation(.easeInOut(duration: 0.2)) { exposureAnchor = nil }
+            }
+        }
+    }
+
+    private func longPressed(at point: CGPoint) {
+        if camera.isAELocked {
+            camera.unlockFocusAndExposure()
+        } else {
+            camera.lockFocusAndExposure(at: point)
+        }
+    }
+
     private func shiftMode(by step: Int) {
-        guard !camera.isRecording else { return }
+        guard !camera.isProcessing else { return }
         let all = CameraMode.allCases
         guard let index = all.firstIndex(of: mode) else { return }
         let next = index + step
@@ -683,23 +903,36 @@ struct IOS18CameraView: View {
 
     private func selectMode(_ newMode: CameraMode) {
         guard newMode != mode else { return }
+        if camera.isPanoramaCapturing {
+            camera.togglePanorama()
+        }
         mode = newMode
         activeTool = nil
         showTray = false
+        if newMode == .pano {
+            if camera.isMacroOn {
+                camera.setMacro(false)
+            }
+            camera.setZoom(1.0)
+        }
         camera.setCameraMode(newMode)
     }
 
     private func shutterTapped() {
+        guard !camera.isProcessing else { return }
         switch mode {
         case .photo, .portrait:
             camera.capture(flash: flashMode, timer: timerMode, format: format, resolution: resolution)
-        case .video, .cinematic, .sloMo:
-            camera.toggleRecording()
         case .pano:
-            showNotice("Режим «Панорама» в этой сборке не реализован")
-        case .timeLapse:
-            showNotice("Режим «Таймлапс» в этой сборке не реализован")
+            camera.togglePanorama()
         }
+    }
+
+    private func burstTapped() {
+        guard !camera.isProcessing else { return }
+        guard mode == .photo || mode == .portrait else { return }
+        camera.startBurst(count: 10, flash: flashMode, format: format)
+        showNotice("Серийная съёмка: 10 кадров")
     }
 }
 

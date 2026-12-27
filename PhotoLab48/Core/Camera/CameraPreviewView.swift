@@ -5,13 +5,17 @@ import QuartzCore
 
 struct CameraPreviewView: UIViewRepresentable {
     let session: AVCaptureSession
+    var currentZoom: Double = 1.0
     var onTap: (CGPoint) -> Void
+    var onPinch: (Double) -> Void
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
         view.previewLayer.session = session
         view.previewLayer.videoGravity = .resizeAspectFill
         view.onTap = onTap
+        view.onPinch = onPinch
+        view.currentZoom = currentZoom
         view.updateRotation()
         return view
     }
@@ -21,6 +25,8 @@ struct CameraPreviewView: UIViewRepresentable {
             uiView.previewLayer.session = session
         }
         uiView.onTap = onTap
+        uiView.onPinch = onPinch
+        uiView.currentZoom = currentZoom
         uiView.updateRotation()
     }
 
@@ -34,6 +40,12 @@ struct CameraPreviewView: UIViewRepresentable {
         }
 
         var onTap: ((CGPoint) -> Void)?
+        var onPinch: ((Double) -> Void)?
+        var currentZoom: Double = 1.0
+
+        private var pinchStartZoom: Double = 1.0
+        private var pinchStartScale: CGFloat = 1.0
+
         private let reticleLayer = CAShapeLayer()
 
         override init(frame: CGRect) {
@@ -50,6 +62,12 @@ struct CameraPreviewView: UIViewRepresentable {
             backgroundColor = .black
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             addGestureRecognizer(tap)
+
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+            pinch.minimumScale = 0.05
+            pinch.maximumScale = 20
+            pinch.delegate = self
+            addGestureRecognizer(pinch)
 
             reticleLayer.strokeColor = UIColor(red: 1.0, green: 0.839, blue: 0.0, alpha: 1.0).cgColor
             reticleLayer.fillColor = UIColor.clear.cgColor
@@ -89,5 +107,25 @@ struct CameraPreviewView: UIViewRepresentable {
             reticleLayer.add(fade, forKey: "fade")
             reticleLayer.opacity = 0
         }
+
+        @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+            switch recognizer.state {
+            case .began:
+                pinchStartZoom = currentZoom
+                pinchStartScale = max(recognizer.scale, 0.01)
+            case .changed:
+                let scale = recognizer.scale / pinchStartScale
+                let desired = pinchStartZoom * scale
+                onPinch?(desired)
+            default:
+                break
+            }
+        }
+    }
+}
+
+extension CameraPreviewView.PreviewView: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
     }
 }

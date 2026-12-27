@@ -5,6 +5,12 @@ import UIKit
 import Photos
 import CoreMedia
 
+struct SequenceShot {
+    let flash: String
+    let format: String
+    let evBias: Float
+}
+
 final class CameraController: NSObject, ObservableObject {
     let session = AVCaptureSession()
 
@@ -13,8 +19,6 @@ final class CameraController: NSObject, ObservableObject {
     private var photoOutput: AVCapturePhotoOutput?
     private var currentDevice: AVCaptureDevice?
     private var position: AVCaptureDevice.Position = .back
-    private var isConfigured = false
-    private var countdownTimer: Timer?
 
     private var requestedResolution = "48 Мп"
     private var manualISO: Float?
@@ -23,6 +27,13 @@ final class CameraController: NSObject, ObservableObject {
     private var manualWBKelvin: Float?
     private var focusSetting = "AF"
     private var manualFocusPosition: Float = 0.5
+    private var storedManual: (iso: Float?, shutter: Double?, ev: Float, wb: Float?, focus: String)?
+    private var currentMode: ShootingMode = .auto
+
+    private var pendingSequence: [SequenceShot] = []
+    private var sequenceTotal = 0
+    private var sequenceCompleted = 0
+    private var countdownTimer: Timer?
 
     @Published var isReady = false
     @Published var permissionDenied = false
@@ -31,10 +42,15 @@ final class CameraController: NSObject, ObservableObject {
     @Published var countdown: Int?
     @Published var lastCapturedImage: UIImage?
     @Published var notice: String?
+    @Published var currentLens: LensOption = .wide
+    @Published var currentZoom: Double = 1.0
+    @Published var manualValuesVersion = 0
 
     deinit {
         countdownTimer?.invalidate()
     }
+
+    // MARK: Lifecycle
 
     func start() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -76,6 +92,8 @@ final class CameraController: NSObject, ObservableObject {
             }
         }
     }
+
+    private var isConfigured = false
 
     private func configureAndRunIfNeeded() {
         sessionQueue.async { [weak self] in
@@ -121,12 +139,15 @@ final class CameraController: NSObject, ObservableObject {
         session.addOutput(output)
         photoOutput = output
         output.maxPhotoQualityPrioritization = .quality
-        if output.isAppleProRAWSupported {
-            output.isAppleProRAWEnabled = true
+        output.isAppleProRAWEnabled = output.isAppleProRAWSupported
+        if #available(iOS 17.0, *) {
+            output.isAutoDeferredPhotoDeliveryEnabled = true
         }
+
         if let dims = chooseDimensions(format: device.activeFormat, requested: requestedResolution) {
             output.maxPhotoDimensions = dims
         }
+
         if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
         }
@@ -136,6 +157,8 @@ final class CameraController: NSObject, ObservableObject {
         applyAllSettingsLocked()
         DispatchQueue.main.async {
             self.isFrontCamera = false
+            self.currentLens = .wide
+            self.currentZoom = 1.0
         }
     }
 
@@ -151,15 +174,15 @@ final class CameraController: NSObject, ObservableObject {
         defer { device.unlockForConfiguration() }
 
         var bestFormat: AVCaptureDevice.Format?
-        var bestArea = -1.0
+        var bestFrameRate: Double = -1
         for format in device.formats {
-            let area = format.supportedMaxPhotoDimensions.map { Double($0.width) * Double($0.height) }.max() ?? 0
-            if area > bestArea {
-                bestArea = area
+            let frame = format.videoSupportedFrameRates.max() ?? 0
+            if frame > bestFrameRate {
+                bestFrameRate = frame
                 bestFormat = format
             }
         }
-        if let bestFormat = bestFormat, bestArea > 0 {
+        if let bestFormat = bestFormat {
             device.activeFormat = bestFormat
         }
         if device.videoZoomFactor != 1.0 {
@@ -200,59 +223,130 @@ final class CameraController: NSObject, ObservableObject {
         return discovery.devices.first(where: { $0.deviceType == .builtInWideAngleCamera }) ?? discovery.devices.first
     }
 
+    // MARK: Camera switching
+
+    private func switchLensTo(_ lens: LensOption, with desiredZoom: Double? = nil) {
+        guard let output = photoOutput else { return }
+
+        guard let device = bestDevice(for: lens, position: position) else {
+            notify("Объектив \(lens.rawValue) недоступен")
+            return
+        }
+
+        if position == .front && lens != .wide {
+            notify("На передней камере доступен только объектив 1×")
+            return
+        }
+
+        guard device.deviceType == deviceType(for: lens) else {
+            notify("Объектив \(lens.rawValue) недоступен на этом устройстве")
+            return
+        }
+
+        prepareDevice(device)
+        guard let newInput = try? createInput(for: device) else { return }
+        let oldInput = videoInput
+
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+
+        if let oldInput = oldInput {
+            session.removeInput(oldInput)
+        }
+        if session.canAddInput(newInput) {
+            session.addInput(newInput)
+            videoInput = newInput
+            currentDevice = device
+            currentLens = lens
+            if let dims = chooseDimensions(format: device.activeFormat, requested: requestedResolution) {
+                output.maxPhotoDimensions = dims
+            }
+        } else if let oldInput = oldInput, session.canAddInput(oldInput) {
+            session.addInput(oldInput)
+        }
+
+        if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+        }
+
+        applyAllSettingsLocked()
+
+        if let desiredZoom = desiredZoom {
+            applyZoom(to: device, desiredZoom: desiredZoom)
+        }
+        DispatchQueue.main.async {
+            self.currentLens = lens
+        }
+    }
+
     func selectLens(_ lens: LensOption) {
         sessionQueue.async { [weak self] in
-            guard let self = self, let output = self.photoOutput else { return }
-
-            if self.position == .front && lens != .wide {
-                self.notify("На передней камере доступен только объектив 1×")
+            guard let self = self else { return }
+            guard lens != self.currentLens else {
+                self.applyZoom(to: self.currentDevice, desiredZoom: lens.cameraZoom)
                 return
             }
-
-            guard let device = self.bestDevice(for: lens, position: self.position) else {
-                self.notify("Объектив \(lens.rawValue) недоступен")
-                return
-            }
-
-            if self.position == .back && device.deviceType != self.deviceType(for: lens) {
-                self.notify("Объектив \(lens.rawValue) недоступен на этом устройстве")
-                return
-            }
-
-            if device === self.currentDevice {
-                return
-            }
-
-            self.prepareDevice(device)
-            guard let newInput = try? self.createInput(for: device) else { return }
-            let oldInput = self.videoInput
-
-            self.session.beginConfiguration()
-            if let oldInput = oldInput {
-                self.session.removeInput(oldInput)
-            }
-            if self.session.canAddInput(newInput) {
-                self.session.addInput(newInput)
-                self.videoInput = newInput
-                self.currentDevice = device
-                if let dims = self.chooseDimensions(format: device.activeFormat, requested: self.requestedResolution) {
-                    output.maxPhotoDimensions = dims
-                }
-            } else if let oldInput = oldInput, self.session.canAddInput(oldInput) {
-                self.session.addInput(oldInput)
-            }
-            if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
-            }
-            self.session.commitConfiguration()
-            self.applyAllSettingsLocked()
+            self.switchLensTo(lens, with: lens.cameraZoom)
+            DispatchQueue.main.async { self.currentZoom = lens.cameraZoom }
         }
+    }
+
+    func setZoom(_ desired: Double) {
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.currentDevice else { return }
+            let clamped = min(max(desired, 0.5), 5.0)
+            let target = self.lensForZoom(clamped)
+
+            if target != self.currentLens {
+                if target == .wide || target == .ultraWide || target == .telephoto {
+                    self.switchLensTo(target, with: clamped)
+                }
+                self.applyZoom(to: self.currentDevice, desiredZoom: clamped)
+            } else {
+                self.applyZoom(to: device, desiredZoom: clamped)
+            }
+
+            if self.currentLens == .wide && clamped <= 0.85 {
+                // still wide; no lens change needed
+            }
+
+            DispatchQueue.main.async { self.currentZoom = clamped }
+        }
+    }
+
+    private func lensForZoom(_ desired: Double) -> LensOption {
+        switch currentLens {
+        case .ultraWide:
+            return desired > 0.78 ? .wide : .ultraWide
+        case .wide:
+            if desired < 0.70 { return .ultraWide }
+            if desired >= 2.3 { return .telephoto }
+            return .wide
+        case .telephoto:
+            if desired < 2.05 { return .wide }
+            return .telephoto
+        }
+    }
+
+    private func applyZoom(to device: AVCaptureDevice?, desiredZoom: Double) {
+        guard let device = device else { return }
+        let factor: CGFloat
+        switch currentLens {
+        case .ultraWide:
+            factor = 1.0
+        case .wide:
+            factor = min(max(desiredZoom, device.minAvailableVideoZoomFactor), min(2.2, device.maxAvailableVideoZoomFactor))
+        case .telephoto:
+            factor = min(max(desiredZoom / 5.0, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
+        }
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        device.videoZoomFactor = factor
+        device.unlockForConfiguration()
     }
 
     func toggleCamera() {
         sessionQueue.async { [weak self] in
-            guard let self = self, let output = self.photoOutput else { return }
-
+            guard let self = self else { return }
             let newPosition: AVCaptureDevice.Position = (self.position == .back) ? .front : .back
             guard let device = self.bestDevice(for: .wide, position: newPosition) else {
                 self.notify("Камера недоступна")
@@ -264,6 +358,8 @@ final class CameraController: NSObject, ObservableObject {
             let oldInput = self.videoInput
 
             self.session.beginConfiguration()
+            defer { self.session.commitConfiguration() }
+
             if let oldInput = oldInput {
                 self.session.removeInput(oldInput)
             }
@@ -272,22 +368,26 @@ final class CameraController: NSObject, ObservableObject {
                 self.videoInput = newInput
                 self.currentDevice = device
                 self.position = newPosition
+                self.currentLens = .wide
                 if let dims = self.chooseDimensions(format: device.activeFormat, requested: self.requestedResolution) {
-                    output.maxPhotoDimensions = dims
+                    self.photoOutput?.maxPhotoDimensions = dims
+                }
+                if let connection = self.photoOutput?.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
+                    connection.videoRotationAngle = 90
                 }
             } else if let oldInput = oldInput, self.session.canAddInput(oldInput) {
                 self.session.addInput(oldInput)
             }
-            if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
-            }
-            self.session.commitConfiguration()
             self.applyAllSettingsLocked()
             DispatchQueue.main.async {
                 self.isFrontCamera = (self.position == .front)
+                self.currentLens = .wide
+                self.currentZoom = 1.0
             }
         }
     }
+
+    // MARK: Resolution
 
     func setResolution(_ value: String) {
         sessionQueue.async { [weak self] in
@@ -301,6 +401,11 @@ final class CameraController: NSObject, ObservableObject {
         guard let output = photoOutput, let device = currentDevice else { return }
         guard let dims = chooseDimensions(format: device.activeFormat, requested: requestedResolution) else { return }
         output.maxPhotoDimensions = dims
+    }
+
+    private func currentPhotoDimensions() -> CMVideoDimensions? {
+        guard let device = currentDevice else { return nil }
+        return chooseDimensions(format: device.activeFormat, requested: requestedResolution)
     }
 
     private func chooseDimensions(format: AVCaptureDevice.Format, requested: String) -> CMVideoDimensions? {
@@ -331,6 +436,8 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
+    // MARK: Manual settings
+
     func apply(parameter: ProParameter, option: String) {
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
@@ -350,7 +457,245 @@ final class CameraController: NSObject, ObservableObject {
             case .focus:
                 self.focusSetting = option
             }
+            self.storedManual = (self.manualISO, self.manualShutter, self.exposureBias, self.manualWBKelvin, self.focusSetting)
             self.applyAllSettingsLocked()
+            DispatchQueue.main.async { self.manualValuesVersion += 1 }
+        }
+    }
+
+    func latestManualValues() -> [String: String] {
+        var vals: [String: String] = [:]
+        vals[ProParameter.iso.rawValue] = manualISO.map { "\(Int($0))" } ?? "Auto"
+        vals[ProParameter.shutter.rawValue] = manualShutter.map { formatShutter($0) } ?? "Auto"
+        vals[ProParameter.ev.rawValue] = String(format: "%.1f", exposureBias)
+        vals[ProParameter.wb.rawValue] = manualWBKelvin.map { "\(Int($0))K" } ?? "Auto"
+        vals[ProParameter.focus.rawValue] = focusSetting
+        return vals
+    }
+
+    func saveAndGetManualValues() -> [String: String] {
+        latestManualValues()
+    }
+
+    func currentExposureBias() -> Float {
+        exposureBias
+    }
+
+    // MARK: Modes
+
+    func applyMode(_ mode: ShootingMode) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            switch mode {
+            case .manual:
+                if let stored = self.storedManual {
+                    self.manualISO = stored.iso
+                    self.manualShutter = stored.shutter
+                    self.exposureBias = stored.ev
+                    self.manualWBKelvin = stored.wb
+                    self.focusSetting = stored.focus
+                } else {
+                    self.resetManual()
+                }
+                self.applyAllSettingsLocked()
+            case .night:
+                self.manualISO = 100
+                self.manualShutter = 0.5
+                self.exposureBias = 0
+                self.manualWBKelvin = nil
+                self.focusSetting = "AF"
+                self.applyAllSettingsLocked()
+            case .longExposure:
+                if let stored = self.storedManual {
+                    self.manualISO = stored.iso
+                    self.manualShutter = stored.shutter
+                    self.exposureBias = stored.ev
+                    self.manualWBKelvin = stored.wb
+                    self.focusSetting = stored.focus
+                }
+                if self.manualShutter == nil { self.manualShutter = 0.5 }
+                if self.manualISO == nil { self.manualISO = 100 }
+                self.applyAllSettingsLocked()
+            default:
+                self.resetManual()
+                self.applyAllSettingsLocked()
+            }
+
+            self.currentMode = mode
+
+            if mode == .macro {
+                if self.position == .back && self.currentLens != .ultraWide {
+                    self.switchLensTo(.ultraWide, with: 0.5)
+                } else if self.position == .back {
+                    self.applyZoom(to: self.currentDevice, desiredZoom: 0.5)
+                }
+            } else if mode == .portrait {
+                if let output = self.photoOutput {
+                    output.isDepthDataDeliveryEnabled = true
+                }
+            } else if let output = self.photoOutput {
+                output.isDepthDataDeliveryEnabled = false
+            }
+
+            DispatchQueue.main.async {
+                self.manualValuesVersion += 1
+                self.currentZoom = self.currentLens == .ultraWide ? 0.5 : (self.currentLens == .telephoto ? 5.0 : 1.0)
+                self.isReady = true
+            }
+        }
+    }
+
+    private func resetManual() {
+        manualISO = nil
+        manualShutter = nil
+        exposureBias = 0
+        manualWBKelvin = nil
+        focusSetting = "AF"
+    }
+
+    func currentManualIsStored() -> Bool {
+        storedManual != nil
+    }
+
+    // MARK: Shutter / modes
+
+    func capture(flash: String, timer: String, format: String, resolution: String) {
+        sessionQueue.async { [weak self] in
+            self?.requestedResolution = resolution
+        }
+
+        if timer == "3 с" || timer == "10 с" || timer == "5 с" {
+            let seconds: Int
+            switch timer {
+            case "5 с": seconds = 5
+            case "10 с": seconds = 10
+            default: seconds = 3
+            }
+            startCountdown(seconds: seconds, flash: flash, format: format)
+        } else {
+            captureNow(flash: flash, format: format)
+        }
+    }
+
+    func captureSequence(_ shots: [SequenceShot]) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.pendingSequence = shots
+            self.sequenceTotal = shots.count
+            self.sequenceCompleted = 0
+            self.launchNextShot()
+        }
+    }
+
+    private func launchNextShot() {
+        guard !pendingSequence.isEmpty else {
+            finishSequenceIfNeeded()
+            return
+        }
+        let shot = pendingSequence.removeFirst()
+        applyExposureBias(shot.evBias)
+        captureNow(flash: shot.flash, format: shot.format)
+    }
+
+    private func resetBias() {
+        guard let device = currentDevice else { return }
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        device.setExposureTargetBias(0, completionHandler: nil)
+        device.unlockForConfiguration()
+    }
+
+    private func applyExposureBias(_ bias: Float) {
+        guard let device = currentDevice else { return }
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        let clamped = min(max(bias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        device.setExposureTargetBias(clamped, completionHandler: nil)
+        device.unlockForConfiguration()
+    }
+
+    private func captureNow(flash: String, format: String) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard self.session.isRunning, let photoOutput = self.photoOutput else {
+                self.notify("Камера ещё запускается…")
+                if self.sequenceTotal > 1 {
+                    self.sequenceCompleted += 1
+                    self.finishSequenceIfNeeded()
+                }
+                return
+            }
+
+            let dims = self.currentPhotoDimensions()
+            let settings = self.makePhotoSettings(format: format, photoOutput: photoOutput, dims: dims)
+
+            let flashMode: AVCaptureDevice.FlashMode
+            switch flash {
+            case "Вкл":
+                flashMode = .on
+            case "Выкл":
+                flashMode = .off
+            default:
+                flashMode = .auto
+            }
+            if let device = self.currentDevice, device.hasFlash, photoOutput.supportedFlashModes.contains(flashMode) {
+                settings.flashMode = flashMode
+            }
+
+            photoOutput.capturePhoto(with: settings, delegate: self)
+            DispatchQueue.main.async {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+        }
+    }
+
+    private func makePhotoSettings(format: String, photoOutput: AVCapturePhotoOutput, dims: CMVideoDimensions?) -> AVCapturePhotoSettings {
+        let codecTypes = photoOutput.availablePhotoCodecTypes
+
+        if format == "JPEG", codecTypes.contains(.jpeg) {
+            let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            if let dims = dims { settings.maxPhotoDimensions = dims }
+            return settings
+        }
+
+        if format == "ProRAW" || format == "RAW+HEIC" {
+            if photoOutput.isAppleProRAWSupported, let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first {
+                let settings: AVCapturePhotoSettings
+                if format == "RAW+HEIC", codecTypes.contains(.hevc) {
+                    settings = AVCapturePhotoSettings(rawPixelFormatType: rawType, processedFormat: [AVVideoCodecKey: AVVideoCodecType.hevc])
+                } else {
+                    settings = AVCapturePhotoSettings(rawPixelFormatType: rawType, processedFormat: nil)
+                }
+                if let dims = dims { settings.maxPhotoDimensions = dims }
+                return settings
+            }
+            notify("RAW недоступен — используется HEIC")
+        }
+
+        let settings = codecTypes.contains(.hevc) ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc]) : AVCapturePhotoSettings()
+        if let dims = dims { settings.maxPhotoDimensions = dims }
+        return settings
+    }
+
+    private func startCountdown(seconds: Int, flash: String, format: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.countdownTimer?.invalidate()
+            self.countdown = seconds
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self.countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+                guard let self = self, let current = self.countdown else {
+                    timer.invalidate()
+                    return
+                }
+                if current > 1 {
+                    self.countdown = current - 1
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } else {
+                    timer.invalidate()
+                    self.countdownTimer = nil
+                    self.countdown = nil
+                    self.captureNow(flash: flash, format: format)
+                }
+            }
         }
     }
 
@@ -368,6 +713,16 @@ final class CameraController: NSObject, ObservableObject {
             }
         }
         return Double(option)
+    }
+
+    private func formatShutter(_ duration: Double) -> String {
+        if duration >= 1 {
+            let intPart = Int(duration)
+            if intPart == duration { return "\(intPart)″" }
+            return String(format: "%.1f″", duration)
+        }
+        let denominator = Int((1.0 / duration).rounded())
+        return "1/\(max(denominator, 1))"
     }
 
     private func applyAllSettingsLocked() {
@@ -388,8 +743,8 @@ final class CameraController: NSObject, ObservableObject {
             device.exposureMode = .continuousAutoExposure
         }
 
-        let clampedBias = min(max(exposureBias, device.minExposureTargetBias), device.maxExposureTargetBias)
-        device.setExposureTargetBias(clampedBias, completionHandler: nil)
+        let bias = min(max(exposureBias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        device.setExposureTargetBias(bias, completionHandler: nil)
 
         if let kelvin = manualWBKelvin, device.isWhiteBalanceModeSupported(.locked) {
             let tempTint = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: kelvin, tint: 0)
@@ -444,98 +799,6 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    func capture(flash: String, timer: String, format: String, resolution: String) {
-        sessionQueue.async { [weak self] in
-            self?.requestedResolution = resolution
-        }
-
-        if timer == "3 с" || timer == "10 с" {
-            startCountdown(seconds: timer == "10 с" ? 10 : 3, flash: flash, format: format)
-        } else {
-            captureNow(flash: flash, format: format)
-        }
-    }
-
-    private func startCountdown(seconds: Int, flash: String, format: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.countdownTimer?.invalidate()
-            self.countdown = seconds
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            self.countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
-                guard let self = self, let current = self.countdown else {
-                    timer.invalidate()
-                    return
-                }
-                if current > 1 {
-                    self.countdown = current - 1
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                } else {
-                    timer.invalidate()
-                    self.countdownTimer = nil
-                    self.countdown = nil
-                    self.captureNow(flash: flash, format: format)
-                }
-            }
-        }
-    }
-
-    private func captureNow(flash: String, format: String) {
-        sessionQueue.async { [weak self] in
-            guard let self = self else { return }
-            guard self.session.isRunning, let photoOutput = self.photoOutput else {
-                self.notify("Камера ещё запускается…")
-                return
-            }
-
-            let settings = self.makePhotoSettings(format: format, photoOutput: photoOutput)
-
-            let flashMode: AVCaptureDevice.FlashMode
-            switch flash {
-            case "Вкл":
-                flashMode = .on
-            case "Выкл":
-                flashMode = .off
-            default:
-                flashMode = .auto
-            }
-            if let device = self.currentDevice, device.hasFlash, photoOutput.supportedFlashModes.contains(flashMode) {
-                settings.flashMode = flashMode
-            }
-
-            photoOutput.capturePhoto(with: settings, delegate: self)
-            DispatchQueue.main.async {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
-        }
-    }
-
-    private func makePhotoSettings(format: String, photoOutput: AVCapturePhotoOutput) -> AVCapturePhotoSettings {
-        let codecTypes = photoOutput.availablePhotoCodecTypes
-
-        if format == "JPEG", codecTypes.contains(.jpeg) {
-            return AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-        }
-
-        if format == "ProRAW" || format == "RAW+HEIC" {
-            if photoOutput.isAppleProRAWSupported, let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first {
-                if format == "RAW+HEIC", codecTypes.contains(.hevc) {
-                    return AVCapturePhotoSettings(
-                        rawPixelFormatType: rawType,
-                        processedFormat: [AVVideoCodecKey: AVVideoCodecType.hevc]
-                    )
-                }
-                return AVCapturePhotoSettings(rawPixelFormatType: rawType, processedFormat: nil)
-            }
-            notify("RAW недоступен — используется HEIC")
-        }
-
-        if codecTypes.contains(.hevc) {
-            return AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
-        }
-        return AVCapturePhotoSettings()
-    }
-
     private func notify(_ message: String) {
         DispatchQueue.main.async { self.notice = message }
     }
@@ -572,10 +835,15 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         if let error = error {
             notify("Ошибка съёмки: \(error.localizedDescription)")
+            sequenceCompleted += 1
+            finishSequenceIfNeeded()
             return
         }
+
         guard let data = photo.fileDataRepresentation() else {
             notify("Не удалось получить снимок")
+            sequenceCompleted += 1
+            finishSequenceIfNeeded()
             return
         }
 
@@ -585,8 +853,40 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         DispatchQueue.main.async { [weak self] in
             if let image = image {
                 self?.lastCapturedImage = image
+                if let size = image.size, size.width > 0, size.height > 0 {
+                    let megapixels = Int((size.width * size.height) / 1_000_000)
+                    self?.notice = "Снят: \(Int(size.width)) × \(Int(size.height)) · \(megapixels) Мп"
+                }
             }
         }
         saveToPhotoLibrary(data: data)
+
+        sequenceCompleted += 1
+        finishSequenceIfNeeded()
+    }
+
+    private func finishSequenceIfNeeded() {
+        if !pendingSequence.isEmpty {
+            launchNextShot()
+            return
+        }
+        if sequenceTotal > 1 {
+            let count = sequenceCompleted
+            DispatchQueue.main.async {
+                self.notice = "Снято \(count) из \(self.sequenceTotal)"
+            }
+            pendingSequence = []
+            sequenceTotal = 0
+            sequenceCompleted = 0
+            resetBias()
+            applyAllSettingsLockedAndResetBias()
+        }
+    }
+
+    private func applyAllSettingsLockedAndResetBias() {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.applyAllSettingsLocked()
+        }
     }
 }

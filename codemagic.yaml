@@ -1,0 +1,55 @@
+﻿workflows:
+  ios-unsigned-build:
+    name: Build unsigned IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: PhotoLab48.xcodeproj
+        XCODE_SCHEME: PhotoLab48
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          set -e
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+      - name: Generate Xcode project
+        script: |
+          set -e
+          xcodegen generate --spec project.yml
+          ls -la "$XCODE_PROJECT"
+      - name: Archive unsigned app
+        script: |
+          set -e
+          ARCHIVE_PATH="$RUNNER_TEMP/PhotoLab48.xcarchive"
+          rm -rf "$ARCHIVE_PATH"
+          xcodebuild archive \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" | tee "$RUNNER_TEMP/xcodebuild.log"
+      - name: Package unsigned IPA
+        script: |
+          set -e
+          APP_PATH="$RUNNER_TEMP/PhotoLab48.xcarchive/Products/Applications/PhotoLab48.app"
+          test -d "$APP_PATH"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          rm -rf "$RUNNER_TEMP/ipa/Payload/PhotoLab48.app"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          rm -f PhotoLab48-unsigned.ipa
+          zip -qry PhotoLab48-unsigned.ipa Payload
+          ls -lh PhotoLab48-unsigned.ipa
+    artifacts:
+      - "$RUNNER_TEMP/ipa/PhotoLab48-unsigned.ipa"
+      - "$RUNNER_TEMP/xcodebuild.log"

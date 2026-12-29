@@ -58,13 +58,19 @@
         script: |
           set -e
           IPA="$HOME/pl48-out/ipa/PhotoLab48-unsigned.ipa"
-          URL="$(curl -sS --max-time 120 -F 'reqtype=fileupload' -F "fileToUpload=@$IPA" https://catbox.moe/user/api.php || true)"
-          echo "CATBOX_URL=$URL"
-          if ! echo "$URL" | grep -q '^https://'; then
-            URL="$(curl -sS --max-time 120 -F "file=@$IPA" https://temp.sh/upload || true)"
-            echo "TEMP_URL=$URL"
-          fi
-          echo "UPLOAD_RESULT=$URL"
+          echo "--- pixeldrain ---"
+          curl -sS --max-time 180 -T "$IPA" "https://pixeldrain.com/api/file/PhotoLab48-unsigned.ipa" || true
+          echo ""
+          echo "--- tmpfiles ---"
+          curl -sS --max-time 180 -F "file=@$IPA" "https://tmpfiles.org/api/v1/upload" || true
+          echo ""
+          echo "--- catbox ---"
+          curl -sS --max-time 120 -F 'reqtype=fileupload' -F "fileToUpload=@$IPA" https://catbox.moe/user/api.php || true
+          echo ""
+          echo "--- temp.sh ---"
+          curl -sS --max-time 120 -F "file=@$IPA" https://temp.sh/upload || true
+          echo ""
+          echo "UPLOAD_STEPS_DONE"
     artifacts:
       - "$HOME/pl48-out/ipa/PhotoLab48-unsigned.ipa"
       - "$HOME/pl48-out/xcodebuild.log"

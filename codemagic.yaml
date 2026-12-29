@@ -8,7 +8,6 @@
       vars:
         XCODE_PROJECT: PhotoLab48.xcodeproj
         XCODE_SCHEME: PhotoLab48
-        OUT_DIR: $HOME/pl48-out
     scripts:
       - name: Install XcodeGen
         script: |
@@ -55,6 +54,17 @@
           ls -lh PhotoLab48-unsigned.ipa
           echo "--- IPA contents ---"
           unzip -l PhotoLab48-unsigned.ipa | head -40
+      - name: Upload IPA for download
+        script: |
+          set -e
+          IPA="$HOME/pl48-out/ipa/PhotoLab48-unsigned.ipa"
+          URL="$(curl -sS --max-time 120 -F 'reqtype=fileupload' -F "fileToUpload=@$IPA" https://catbox.moe/user/api.php || true)"
+          echo "CATBOX_URL=$URL"
+          if ! echo "$URL" | grep -q '^https://'; then
+            URL="$(curl -sS --max-time 120 -F "file=@$IPA" https://temp.sh/upload || true)"
+            echo "TEMP_URL=$URL"
+          fi
+          echo "UPLOAD_RESULT=$URL"
     artifacts:
       - "$HOME/pl48-out/ipa/PhotoLab48-unsigned.ipa"
       - "$HOME/pl48-out/xcodebuild.log"

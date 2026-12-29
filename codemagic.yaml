@@ -8,6 +8,7 @@
       vars:
         XCODE_PROJECT: PhotoLab48.xcodeproj
         XCODE_SCHEME: PhotoLab48
+        OUT_DIR: $HOME/pl48-out
     scripts:
       - name: Install XcodeGen
         script: |
@@ -24,8 +25,10 @@
       - name: Archive unsigned app
         script: |
           set -e
-          ARCHIVE_PATH="$RUNNER_TEMP/PhotoLab48.xcarchive"
-          rm -rf "$ARCHIVE_PATH"
+          ARCHIVE_PATH="$HOME/pl48-out/PhotoLab48.xcarchive"
+          rm -rf "$HOME/pl48-out"
+          mkdir -p "$HOME/pl48-out"
+          set -o pipefail
           xcodebuild archive \
             -project "$XCODE_PROJECT" \
             -scheme "$XCODE_SCHEME" \
@@ -37,19 +40,21 @@
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_ENTITLEMENTS="" \
-            DEVELOPMENT_TEAM="" | tee "$RUNNER_TEMP/xcodebuild.log"
+            DEVELOPMENT_TEAM="" | tee "$HOME/pl48-out/xcodebuild.log"
       - name: Package unsigned IPA
         script: |
           set -e
-          APP_PATH="$RUNNER_TEMP/PhotoLab48.xcarchive/Products/Applications/PhotoLab48.app"
+          APP_PATH="$HOME/pl48-out/PhotoLab48.xcarchive/Products/Applications/PhotoLab48.app"
           test -d "$APP_PATH"
-          mkdir -p "$RUNNER_TEMP/ipa/Payload"
-          rm -rf "$RUNNER_TEMP/ipa/Payload/PhotoLab48.app"
-          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
-          cd "$RUNNER_TEMP/ipa"
+          mkdir -p "$HOME/pl48-out/ipa/Payload"
+          rm -rf "$HOME/pl48-out/ipa/Payload/PhotoLab48.app"
+          cp -R "$APP_PATH" "$HOME/pl48-out/ipa/Payload/"
+          cd "$HOME/pl48-out/ipa"
           rm -f PhotoLab48-unsigned.ipa
           zip -qry PhotoLab48-unsigned.ipa Payload
           ls -lh PhotoLab48-unsigned.ipa
+          echo "--- IPA contents ---"
+          unzip -l PhotoLab48-unsigned.ipa | head -40
     artifacts:
-      - "$RUNNER_TEMP/ipa/PhotoLab48-unsigned.ipa"
-      - "$RUNNER_TEMP/xcodebuild.log"
+      - "$HOME/pl48-out/ipa/PhotoLab48-unsigned.ipa"
+      - "$HOME/pl48-out/xcodebuild.log"

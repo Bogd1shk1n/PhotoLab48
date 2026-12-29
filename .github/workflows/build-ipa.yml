@@ -1,4 +1,4 @@
-name: Build unsigned IPA
+﻿name: Build unsigned IPA
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     name: Build unsigned IPA (iOS)
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 45
 
     steps:
